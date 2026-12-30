@@ -52,6 +52,10 @@ enum HotId : int {
     H_MAXIMIZE,
     H_CLOSE,
     H_SETTINGS,
+    H_EXIF_TOGGLE,
+    H_EXIF_PANEL,
+    H_EXIF_COPY,
+    H_EXIF_CLOSE,
     H_TOGGLE_TREE,
     H_TOGGLE_SUBFOLDERS,
     H_FILTER_PILL,
@@ -255,8 +259,10 @@ private:
     void DrawStatusBar(const LayoutRects& L);
     void DrawViewer(const LayoutRects& L);
     void DrawViewerOsd(const LayoutRects& L);
+    void DrawExifPanel(const LayoutRects& L);
     void DrawSettingsDrawer(const LayoutRects& L);
     void DrawToast(const LayoutRects& L);
+    void RefreshExifIfNeeded();
     void DrawCheckerboard(const D2D1_RECT_F& rc, float cellSize = 10.f);
     void DrawAppLogo(const D2D1_RECT_F& rc);
     void DrawSpinner(float cx, float cy, float r, D2D1_COLOR_F col);
@@ -321,6 +327,7 @@ private:
     ComPtr<ID2D1DeviceContext5> dc_;
     ComPtr<ID2D1Bitmap1>        targetBmp_;
     ComPtr<IDWriteFactory>      dw_;
+    ComPtr<IWICImagingFactory>  wicFactory_;
 
     ComPtr<ID2D1SolidColorBrush>     brush_;
     ComPtr<ID2D1LinearGradientBrush> accent_;
@@ -398,6 +405,14 @@ private:
     double lastViewerFlipAt_ = -10.0;
     double pendingPreloadAt_ = 0.0;
     double viewerWaitSince_ = 0.0;
+
+    // EXIF 詳細情報パネル
+    bool        exifOpen_ = false;
+    float       exifScroll_ = 0.f;
+    float       exifContentH_ = 0.f;
+    float       exifViewH_ = 0.f;
+    D2D1_RECT_F exifPanelRc_{};
+    ExifInfo    exifInfo_;
 
     // Settings drawer & animations
     bool        settingsOpen_ = false;

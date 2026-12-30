@@ -362,6 +362,14 @@ bool App::Init(HINSTANCE hi, const LaunchArgs& args) {
         Paint();
         SaveScreenshotBmp(args.dumpUiDir + L"\\catalog.bmp");
 
+        if (!visibleIndices_.empty()) {
+            exifOpen_ = true;
+            RefreshExifIfNeeded();
+            Paint();
+            SaveScreenshotBmp(args.dumpUiDir + L"\\catalog_exif.bmp");
+            exifOpen_ = false;
+        }
+
         settingsOpen_ = true;
         settingsT_ = 1.f;
         Paint();
@@ -393,10 +401,11 @@ bool App::Init(HINSTANCE hi, const LaunchArgs& args) {
                 Sleep(20);
             }
             if (settings_.viewerSeparateWindow && !viewers_.empty()) {
-                // viewer1 はスライドショー初期状態（OSD 非表示）、viewer2 はクリック時（OSD 表示）を検証
+                // viewer1 はスライドショー初期状態（OSD 非表示）、viewer2 はクリック時（OSD＋EXIF 表示）を検証
                 viewers_[0]->SaveScreenshotBmp(args.dumpUiDir + L"\\viewer1.bmp");
                 if (viewers_.size() > 1) {
                     viewers_[1]->ShowOsd();
+                    viewers_[1]->SetExifOpen(true);
                     viewers_[1]->SaveScreenshotBmp(args.dumpUiDir + L"\\viewer2.bmp");
                 }
             } else {
@@ -468,6 +477,7 @@ ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, boo
     res.fIcon = fIcon_.Get();
     res.fIconS = fIconS_.Get();
     res.fIconL = fIconL_.Get();
+    res.wicFactory = wicFactory_.Get();
     res.settings = &settings_;
     res.thumbCache = &thumbCache_;
 
@@ -649,6 +659,8 @@ bool App::InitGraphics() {
                                    reinterpret_cast<IUnknown**>(dw_.ReleaseAndGetAddressOf())))) {
         return false;
     }
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                     IID_PPV_ARGS(&wicFactory_));
     CreateTextFormats();
     return CreateSwapChainResources();
 }
@@ -761,6 +773,7 @@ void App::DiscardGraphics() {
     d3dDevice_.Reset();
     fTitle_.Reset(); fBody_.Reset(); fBodyB_.Reset(); fSmall_.Reset(); fSmallB_.Reset(); fTiny_.Reset(); fBig_.Reset();
     fIcon_.Reset(); fIconS_.Reset(); fIconXS_.Reset(); fIconL_.Reset();
+    wicFactory_.Reset();
     dw_.Reset();
     d2dFactory_.Reset();
 }
@@ -1917,6 +1930,7 @@ void App::ShowContextMenu(POINT screenPt, int visIdx) {
         CMD_OPEN_VIEWER = 1,
         CMD_OPEN_NEW_WIN,
         CMD_START_SLIDE,
+        CMD_EXIF,
         CMD_COPY_IMAGE,
         CMD_COPY_PATH,
         CMD_REVEAL,
@@ -1937,6 +1951,7 @@ void App::ShowContextMenu(POINT screenPt, int visIdx) {
         }
         AppendMenuW(menu, MF_STRING, CMD_START_SLIDE,
                     settings_.viewerSeparateWindow ? L"新しいスライドショーを開く" : (slideshowPlaying_ ? L"スライドショーを一時停止\tSpace" : L"スライドショー再生\tSpace"));
+        AppendMenuW(menu, MF_STRING | (exifOpen_ ? MF_CHECKED : 0), CMD_EXIF, L"EXIF / 詳細情報\tE");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, CMD_COPY_IMAGE, L"画像をコピー\tCtrl+C");
         AppendMenuW(menu, MF_STRING, CMD_COPY_PATH, L"パスをコピー");
@@ -1957,6 +1972,7 @@ void App::ShowContextMenu(POINT screenPt, int visIdx) {
     case CMD_OPEN_VIEWER:   EnterViewer(visIdx, false, false); break;
     case CMD_OPEN_NEW_WIN:  EnterViewer(visIdx, true, false); break;
     case CMD_START_SLIDE:   EnterViewer(visIdx, true, true); break;
+    case CMD_EXIF:          HandleHotClick(H_EXIF_TOGGLE); break;
     case CMD_COPY_IMAGE:    CopySelectedImageToClipboard(); break;
     case CMD_COPY_PATH:     CopySelectedPathToClipboard(); break;
     case CMD_REVEAL:        RevealSelectedInExplorer(); break;
@@ -1985,6 +2001,18 @@ void App::Toast(const std::wstring& msg, int kind) {
     needsRepaint_ = true;
 }
 
+void App::RefreshExifIfNeeded() {
+    const int vis = (mode_ == ViewMode::Viewer) ? viewerVisIdx_ : selectedVisIdx_;
+    if (vis < 0 || vis >= static_cast<int>(visibleIndices_.size())) {
+        exifInfo_ = ExifInfo{};
+        return;
+    }
+    const ImageEntry& e = allEntries_[visibleIndices_[vis]];
+    if (exifInfo_.cacheKey == e.cacheKey && exifInfo_.path == e.path) return;
+    exifInfo_ = ImageDecoder::ReadExifInfo(wicFactory_.Get(), e);
+    exifScroll_ = 0.f;
+}
+
 void App::HandleHotClick(int id) {
     auto applyFilterChange = [&]() {
         const bool needDimsNow = settings_.filterEnabled && (settings_.minWidth > 0 || settings_.minHeight > 0);
@@ -2009,6 +2037,25 @@ void App::HandleHotClick(int id) {
     case H_SETTINGS:
         settingsOpen_ = !settingsOpen_;
         needsRepaint_ = true;
+        return;
+    case H_EXIF_TOGGLE:
+        exifOpen_ = !exifOpen_;
+        exifScroll_ = 0.f;
+        if (exifOpen_) RefreshExifIfNeeded();
+        needsRepaint_ = true;
+        return;
+    case H_EXIF_CLOSE:
+        exifOpen_ = false;
+        needsRepaint_ = true;
+        return;
+    case H_EXIF_COPY:
+        RefreshExifIfNeeded();
+        if (!exifInfo_.summaryText.empty()) {
+            CopyTextToClipboard(exifInfo_.summaryText);
+            Toast(L"EXIF 情報をコピーしました", 1);
+        }
+        return;
+    case H_EXIF_PANEL:
         return;
     case H_SCRIM:
         settingsOpen_ = false;
@@ -2384,7 +2431,9 @@ void App::OnLButtonDown(float x, float y, bool dblClick) {
 
     if (hit != H_NONE) {
         viewerClickToggleOsd_ = false;
-        if (mode_ == ViewMode::Viewer) lastOsdActivity_ = now_;
+        if (mode_ == ViewMode::Viewer && hit != H_EXIF_PANEL && hit != H_EXIF_COPY && hit != H_EXIF_CLOSE) {
+            lastOsdActivity_ = now_;
+        }
         HandleHotClick(hit);
     }
 }
@@ -2459,6 +2508,12 @@ void App::OnMouseWheel(float x, float y, int delta, WPARAM keys) {
         needsRepaint_ = true;
         return;
     }
+    if (exifOpen_ && PtIn(exifPanelRc_, x, y)) {
+        exifScroll_ = std::clamp(exifScroll_ - steps * 44.f, 0.f,
+                                 std::max(0.f, exifContentH_ - exifViewH_));
+        needsRepaint_ = true;
+        return;
+    }
 
     if (mode_ == ViewMode::Viewer) {
         if (ctrl || !settings_.wheelNavInViewer) {
@@ -2528,6 +2583,7 @@ void App::OnKeyDown(WPARAM vk, LPARAM lParam) {
 
     if (vk == VK_ESCAPE) {
         if (settingsOpen_) { settingsOpen_ = false; needsRepaint_ = true; return; }
+        if (exifOpen_) { exifOpen_ = false; needsRepaint_ = true; return; }
         if (fullscreen_) { ToggleFullscreen(); return; }
         if (mode_ == ViewMode::Viewer) { ExitViewer(); return; }
         return;
@@ -2535,6 +2591,10 @@ void App::OnKeyDown(WPARAM vk, LPARAM lParam) {
 
     if (vk == 'F' && !ctrl && !alt) {
         HandleHotClick(H_FILTER_PILL);
+        return;
+    }
+    if (vk == 'E' && !ctrl && !alt) {
+        HandleHotClick(H_EXIF_TOGGLE);
         return;
     }
 

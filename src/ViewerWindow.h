@@ -28,6 +28,7 @@ struct ViewerSharedResources {
     IDWriteTextFormat*         fIcon = nullptr;
     IDWriteTextFormat*         fIconS = nullptr;
     IDWriteTextFormat*         fIconL = nullptr;
+    IWICImagingFactory*        wicFactory = nullptr;
     Settings*                  settings = nullptr;
     TempThumbCache*            thumbCache = nullptr;
 
@@ -82,6 +83,7 @@ public:
 
     // テスト・検証用
     void ShowOsd();
+    void SetExifOpen(bool open);
     bool SaveScreenshotBmp(const std::wstring& path);
     bool HasLoadedContent() const { return viewerBmp_ != nullptr || viewerSvg_ != nullptr; }
 
@@ -126,12 +128,15 @@ private:
     void CopyCurrentPath();
     void RevealCurrentInExplorer();
     void SyncCatalogToCurrent();
+    void RefreshExifIfNeeded();
+    void CopyExifSummary();
     void ShowContextMenu(POINT screenPt);
 
     // 描画
     void Paint();
     void DrawImage(float W, float H);
     void DrawOsd(float W, float H);
+    void DrawExifPanel(float W, float H);
     void DrawToast(float W, float H);
     void DrawCheckerboard(const D2D1_RECT_F& rc, float cellSize = 12.f);
     void DrawSpinner(float cx, float cy, float r, D2D1_COLOR_F col);
@@ -234,6 +239,14 @@ private:
     bool     clickPendingToggleOsd_ = false;
     bool     osdWasVisibleAtDown_ = false;
     bool     trackingMouseLeave_ = false;
+
+    // EXIF 詳細情報パネル
+    bool        exifOpen_ = false;
+    float       exifScroll_ = 0.f;
+    float       exifContentH_ = 0.f;
+    float       exifViewH_ = 0.f;
+    D2D1_RECT_F exifPanelRc_{};
+    ExifInfo    exifInfo_;
 
     // トースト
     std::wstring toastMsg_;

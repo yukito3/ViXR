@@ -39,4 +39,7 @@ DecodedBitmapPtr DecodeThumbnail(IWICImagingFactory* factory, const std::wstring
 DecodedImagePtr DecodeFullImage(IWICImagingFactory* factory, const std::wstring& path,
                                 int maxTextureDim = 8192);
 
+// EXIF・撮影情報＋ファイル詳細メタデータをヘッダから高速読み取り
+ExifInfo ReadExifInfo(IWICImagingFactory* factory, const ImageEntry& entry);
+
 } // namespace ImageDecoder

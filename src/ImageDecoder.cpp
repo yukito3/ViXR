@@ -623,4 +623,448 @@ DecodedImagePtr DecodeFullImage(IWICImagingFactory* factory, const std::wstring&
     return img;
 }
 
+namespace {
+
+std::wstring TrimWide(std::wstring s) {
+    while (!s.empty() && (s.back() == L'\0' || iswspace(s.back()))) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && iswspace(s[i])) ++i;
+    if (i > 0) s.erase(0, i);
+    return s;
+}
+
+std::wstring FormatFileTimeLocal(uint64_t ft64) {
+    if (ft64 == 0) return L"";
+    FILETIME ft{};
+    ft.dwLowDateTime = static_cast<DWORD>(ft64 & 0xFFFFFFFFULL);
+    ft.dwHighDateTime = static_cast<DWORD>(ft64 >> 32);
+    FILETIME local{};
+    SYSTEMTIME st{};
+    if (!FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) return L"";
+    wchar_t buf[64];
+    swprintf_s(buf, L"%04u/%02u/%02u %02u:%02u:%02u",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+
+std::wstring FormatExifDateString(std::wstring s) {
+    s = TrimWide(std::move(s));
+    // "YYYY:MM:DD HH:MM:SS" -> "YYYY/MM/DD HH:MM:SS"
+    if (s.size() >= 10 && s[4] == L':' && s[7] == L':') {
+        s[4] = L'/';
+        s[7] = L'/';
+    }
+    return s;
+}
+
+bool QueryMetaString(IWICMetadataQueryReader* r, std::initializer_list<const wchar_t*> queries, std::wstring& out) {
+    if (!r) return false;
+    for (const wchar_t* q : queries) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(r->GetMetadataByName(q, &v))) {
+            std::wstring res;
+            if (v.vt == VT_LPWSTR && v.pwszVal) {
+                res = v.pwszVal;
+            } else if (v.vt == VT_BSTR && v.bstrVal) {
+                res = v.bstrVal;
+            } else if (v.vt == VT_LPSTR && v.pszVal) {
+                const int need = MultiByteToWideChar(CP_UTF8, 0, v.pszVal, -1, nullptr, 0);
+                if (need > 1) {
+                    res.resize(static_cast<size_t>(need - 1));
+                    MultiByteToWideChar(CP_UTF8, 0, v.pszVal, -1, res.data(), need);
+                }
+            } else if (v.vt == VT_FILETIME) {
+                const uint64_t ft64 = (static_cast<uint64_t>(v.filetime.dwHighDateTime) << 32) | v.filetime.dwLowDateTime;
+                res = FormatFileTimeLocal(ft64);
+            }
+            PropVariantClear(&v);
+            res = TrimWide(std::move(res));
+            if (!res.empty()) {
+                out = std::move(res);
+                return true;
+            }
+        } else {
+            PropVariantClear(&v);
+        }
+    }
+    return false;
+}
+
+bool QueryMetaDouble(IWICMetadataQueryReader* r, std::initializer_list<const wchar_t*> queries,
+                     double& out, bool signedRat = false) {
+    if (!r) return false;
+    for (const wchar_t* q : queries) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(r->GetMetadataByName(q, &v))) {
+            bool ok = false;
+            double val = 0.0;
+            if (v.vt == VT_R8) { val = v.dblVal; ok = true; }
+            else if (v.vt == VT_R4) { val = v.fltVal; ok = true; }
+            else if (v.vt == VT_UI2) { val = v.uiVal; ok = true; }
+            else if (v.vt == VT_UI4) { val = v.ulVal; ok = true; }
+            else if (v.vt == VT_I2) { val = v.iVal; ok = true; }
+            else if (v.vt == VT_I4) { val = v.lVal; ok = true; }
+            else if (v.vt == VT_UI8) {
+                const uint32_t num = static_cast<uint32_t>(v.uhVal.QuadPart & 0xFFFFFFFFULL);
+                const uint32_t den = static_cast<uint32_t>(v.uhVal.QuadPart >> 32);
+                if (den != 0) { val = static_cast<double>(num) / static_cast<double>(den); ok = true; }
+            } else if (v.vt == VT_I8) {
+                if (signedRat) {
+                    const int32_t num = static_cast<int32_t>(v.hVal.QuadPart & 0xFFFFFFFFLL);
+                    const int32_t den = static_cast<int32_t>(v.hVal.QuadPart >> 32);
+                    if (den != 0) { val = static_cast<double>(num) / static_cast<double>(den); ok = true; }
+                } else {
+                    const uint32_t num = static_cast<uint32_t>(v.uhVal.QuadPart & 0xFFFFFFFFULL);
+                    const uint32_t den = static_cast<uint32_t>(v.uhVal.QuadPart >> 32);
+                    if (den != 0) { val = static_cast<double>(num) / static_cast<double>(den); ok = true; }
+                }
+            }
+            PropVariantClear(&v);
+            if (ok && std::isfinite(val)) {
+                out = val;
+                return true;
+            }
+        } else {
+            PropVariantClear(&v);
+        }
+    }
+    return false;
+}
+
+bool QueryMetaInt(IWICMetadataQueryReader* r, std::initializer_list<const wchar_t*> queries, int& out) {
+    if (!r) return false;
+    for (const wchar_t* q : queries) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(r->GetMetadataByName(q, &v))) {
+            bool ok = false;
+            int val = 0;
+            if (v.vt == VT_UI2) { val = v.uiVal; ok = true; }
+            else if (v.vt == VT_UI4) { val = static_cast<int>(v.ulVal); ok = true; }
+            else if (v.vt == VT_I2) { val = v.iVal; ok = true; }
+            else if (v.vt == VT_I4) { val = v.lVal; ok = true; }
+            else if (v.vt == (VT_VECTOR | VT_UI2) && v.caui.cElems > 0) { val = v.caui.pElems[0]; ok = true; }
+            else if (v.vt == (VT_VECTOR | VT_UI4) && v.caul.cElems > 0) { val = static_cast<int>(v.caul.pElems[0]); ok = true; }
+            PropVariantClear(&v);
+            if (ok) {
+                out = val;
+                return true;
+            }
+        } else {
+            PropVariantClear(&v);
+        }
+    }
+    return false;
+}
+
+bool QueryGpsCoord(IWICMetadataQueryReader* r,
+                   std::initializer_list<const wchar_t*> valQueries,
+                   std::initializer_list<const wchar_t*> refQueries,
+                   double& outDeg) {
+    if (!r) return false;
+    bool gotVal = false;
+    double deg = 0.0;
+    for (const wchar_t* q : valQueries) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(r->GetMetadataByName(q, &v))) {
+            if (v.vt == (VT_VECTOR | VT_UI8) && v.cauh.cElems >= 3) {
+                auto rat = [](ULARGE_INTEGER u) -> double {
+                    const uint32_t num = static_cast<uint32_t>(u.QuadPart & 0xFFFFFFFFULL);
+                    const uint32_t den = static_cast<uint32_t>(u.QuadPart >> 32);
+                    return den ? (static_cast<double>(num) / static_cast<double>(den)) : 0.0;
+                };
+                deg = rat(v.cauh.pElems[0]) + rat(v.cauh.pElems[1]) / 60.0 + rat(v.cauh.pElems[2]) / 3600.0;
+                gotVal = true;
+            } else if (v.vt == (VT_VECTOR | VT_R8) && v.cadbl.cElems >= 3) {
+                deg = v.cadbl.pElems[0] + v.cadbl.pElems[1] / 60.0 + v.cadbl.pElems[2] / 3600.0;
+                gotVal = true;
+            }
+            PropVariantClear(&v);
+            if (gotVal) break;
+        } else {
+            PropVariantClear(&v);
+        }
+    }
+    if (!gotVal) return false;
+    std::wstring ref;
+    if (QueryMetaString(r, refQueries, ref) && !ref.empty()) {
+        if (ref[0] == L'S' || ref[0] == L's' || ref[0] == L'W' || ref[0] == L'w') deg = -deg;
+    }
+    outDeg = deg;
+    return true;
+}
+
+std::wstring FormatNumberClean(double v, int maxDecimals) {
+    wchar_t fmt[16], buf[64];
+    swprintf_s(fmt, L"%%.%df", maxDecimals);
+    swprintf_s(buf, fmt, v);
+    std::wstring s = buf;
+    if (s.find(L'.') != std::wstring::npos) {
+        while (!s.empty() && s.back() == L'0') s.pop_back();
+        if (!s.empty() && s.back() == L'.') s.pop_back();
+    }
+    return s;
+}
+
+const wchar_t* OrientationText(int ori) {
+    switch (ori) {
+    case 1: return L"標準 (1)";
+    case 2: return L"左右反転 (2)";
+    case 3: return L"180° 回転 (3)";
+    case 4: return L"上下反転 (4)";
+    case 5: return L"左右反転 + 左 90° (5)";
+    case 6: return L"右 90° 回転 (6)";
+    case 7: return L"左右反転 + 右 90° (7)";
+    case 8: return L"左 90° 回転 (8)";
+    default: return L"";
+    }
+}
+
+} // namespace
+
+ExifInfo ReadExifInfo(IWICImagingFactory* factory, const ImageEntry& entry) {
+    ExifInfo info;
+    info.cacheKey = entry.cacheKey;
+    info.path = entry.path;
+
+    // 1. 基本ファイル情報
+    info.fileRows.push_back({L"ファイル名", entry.name});
+    std::wstring fmt = entry.ext.size() > 1 ? entry.ext.substr(1) : L"";
+    if (!fmt.empty()) CharUpperBuffW(fmt.data(), static_cast<DWORD>(fmt.size()));
+
+    int w = entry.dimsKnown ? entry.width : 0;
+    int h = entry.dimsKnown ? entry.height : 0;
+    UINT frameCount = 1;
+    uint16_t ori = 1;
+
+    ComPtr<IWICMetadataQueryReader> reader;
+    if (!entry.isSvg && factory) {
+        ComPtr<IWICBitmapDecoder> decoder;
+        if (SUCCEEDED(factory->CreateDecoderFromFilename(entry.path.c_str(), nullptr, GENERIC_READ,
+                                                         WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
+            decoder->GetFrameCount(&frameCount);
+            ComPtr<IWICBitmapFrameDecode> frame;
+            if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                ori = ReadExifOrientation(frame.Get());
+                if (w <= 0 || h <= 0) {
+                    UINT fw = 0, fh = 0;
+                    if (SUCCEEDED(frame->GetSize(&fw, &fh)) && fw > 0 && fh > 0) {
+                        const bool swap = OrientationSwapsDims(ori);
+                        w = static_cast<int>(swap ? fh : fw);
+                        h = static_cast<int>(swap ? fw : fh);
+                    }
+                }
+                frame->GetMetadataQueryReader(&reader);
+            }
+        }
+    } else if (entry.isSvg && (w <= 0 || h <= 0)) {
+        ParseSvgDimensions(entry.path, w, h);
+    }
+
+    if (!fmt.empty()) {
+        if (frameCount > 1) fmt += L" (" + std::to_wstring(frameCount) + L" フレーム)";
+        info.fileRows.push_back({L"形式", fmt});
+    }
+    if (w > 0 && h > 0) {
+        wchar_t rb[96];
+        const double mp = (static_cast<double>(w) * h) / 1000000.0;
+        if (mp >= 0.1) swprintf_s(rb, L"%d × %d px (%.1f MP)", w, h, mp);
+        else swprintf_s(rb, L"%d × %d px", w, h);
+        info.fileRows.push_back({L"解像度", rb});
+    }
+    info.fileRows.push_back({L"サイズ", FormatFileSize(entry.fileSize)});
+    if (entry.mtime != 0) {
+        std::wstring mt = FormatFileTimeLocal(entry.mtime);
+        if (!mt.empty()) info.fileRows.push_back({L"更新日時", mt});
+    }
+
+    // 2. EXIF 撮影情報
+    if (reader) {
+        std::wstring dt;
+        if (QueryMetaString(reader.Get(), {
+                L"/app1/ifd/exif/{ushort=36867}",
+                L"/ifd/exif/{ushort=36867}",
+                L"System.Photo.DateTaken",
+                L"/app1/ifd/{ushort=306}",
+                L"/ifd/{ushort=306}"
+            }, dt)) {
+            info.cameraRows.push_back({L"撮影日時", FormatExifDateString(dt)});
+        }
+
+        std::wstring make, model;
+        QueryMetaString(reader.Get(), {L"System.Photo.CameraManufacturer", L"/app1/ifd/{ushort=271}", L"/ifd/{ushort=271}"}, make);
+        QueryMetaString(reader.Get(), {L"System.Photo.CameraModel", L"/app1/ifd/{ushort=272}", L"/ifd/{ushort=272}"}, model);
+        if (!make.empty() || !model.empty()) {
+            std::wstring cam;
+            if (!model.empty() && !make.empty()) {
+                const std::wstring mLow = ToLowerW(model);
+                const std::wstring mkLow = ToLowerW(make);
+                const size_t sp = mkLow.find(L' ');
+                const std::wstring mkFirst = (sp != std::wstring::npos) ? mkLow.substr(0, sp) : mkLow;
+                cam = (mLow.find(mkFirst) != std::wstring::npos) ? model : (make + L" " + model);
+            } else {
+                cam = !model.empty() ? model : make;
+            }
+            info.cameraRows.push_back({L"カメラ", cam});
+        }
+
+        std::wstring lens;
+        if (QueryMetaString(reader.Get(), {
+                L"System.Photo.LensModel",
+                L"/app1/ifd/exif/{ushort=42036}",
+                L"/ifd/exif/{ushort=42036}"
+            }, lens)) {
+            info.cameraRows.push_back({L"レンズ", lens});
+        }
+
+        double focal = 0.0;
+        int focal35 = 0;
+        const bool hasFocal = QueryMetaDouble(reader.Get(), {
+            L"System.Photo.FocalLength", L"/app1/ifd/exif/{ushort=37386}", L"/ifd/exif/{ushort=37386}"
+        }, focal);
+        const bool hasFocal35 = QueryMetaInt(reader.Get(), {
+            L"System.Photo.FocalLengthInFilm", L"/app1/ifd/exif/{ushort=41989}", L"/ifd/exif/{ushort=41989}"
+        }, focal35) && focal35 > 0;
+        if (hasFocal && focal > 0.0) {
+            std::wstring fl = FormatNumberClean(focal, 1) + L" mm";
+            if (hasFocal35 && std::abs(focal35 - static_cast<int>(std::lround(focal))) > 1) {
+                fl += L" (35mm換算 " + std::to_wstring(focal35) + L" mm)";
+            }
+            info.cameraRows.push_back({L"焦点距離", fl});
+        } else if (hasFocal35) {
+            info.cameraRows.push_back({L"焦点距離", std::to_wstring(focal35) + L" mm (35mm換算)"});
+        }
+
+        double fnum = 0.0;
+        if (QueryMetaDouble(reader.Get(), {
+                L"System.Photo.FNumber", L"/app1/ifd/exif/{ushort=33437}", L"/ifd/exif/{ushort=33437}"
+            }, fnum) && fnum > 0.0) {
+            info.cameraRows.push_back({L"F値", L"f/" + FormatNumberClean(fnum, 1)});
+        }
+
+        double expTime = 0.0;
+        if (QueryMetaDouble(reader.Get(), {
+                L"System.Photo.ExposureTime", L"/app1/ifd/exif/{ushort=33434}", L"/ifd/exif/{ushort=33434}"
+            }, expTime) && expTime > 0.0) {
+            std::wstring ss;
+            if (expTime < 0.5) {
+                const int inv = std::max(1, static_cast<int>(std::lround(1.0 / expTime)));
+                ss = L"1/" + std::to_wstring(inv) + L" 秒";
+            } else {
+                ss = FormatNumberClean(expTime, 2) + L" 秒";
+            }
+            info.cameraRows.push_back({L"シャッター", ss});
+        }
+
+        int iso = 0;
+        if (QueryMetaInt(reader.Get(), {
+                L"System.Photo.ISOSpeed", L"/app1/ifd/exif/{ushort=34855}", L"/ifd/exif/{ushort=34855}"
+            }, iso) && iso > 0) {
+            info.cameraRows.push_back({L"ISO", L"ISO " + std::to_wstring(iso)});
+        }
+
+        double expBias = 0.0;
+        if (QueryMetaDouble(reader.Get(), {
+                L"System.Photo.ExposureBias", L"/app1/ifd/exif/{ushort=37380}", L"/ifd/exif/{ushort=37380}"
+            }, expBias, true)) {
+            std::wstring eb;
+            if (std::fabs(expBias) < 0.01) eb = L"0 EV";
+            else eb = (expBias > 0 ? L"+" : L"") + FormatNumberClean(expBias, 2) + L" EV";
+            info.cameraRows.push_back({L"露出補正", eb});
+        }
+
+        int expProg = 0;
+        if (QueryMetaInt(reader.Get(), {
+                L"System.Photo.ExposureProgram", L"/app1/ifd/exif/{ushort=34850}", L"/ifd/exif/{ushort=34850}"
+            }, expProg) && expProg > 0) {
+            const wchar_t* pName = nullptr;
+            switch (expProg) {
+            case 1: pName = L"マニュアル (M)"; break;
+            case 2: pName = L"プログラム AE (P)"; break;
+            case 3: pName = L"絞り優先 (Av)"; break;
+            case 4: pName = L"シャッター優先 (Tv)"; break;
+            case 5: pName = L"クリエイティブ"; break;
+            case 6: pName = L"アクション"; break;
+            case 7: pName = L"ポートレート"; break;
+            case 8: pName = L"風景"; break;
+            }
+            if (pName) info.cameraRows.push_back({L"露出モード", pName});
+        }
+
+        int wb = -1;
+        if (QueryMetaInt(reader.Get(), {
+                L"System.Photo.WhiteBalance", L"/app1/ifd/exif/{ushort=41987}", L"/ifd/exif/{ushort=41987}"
+            }, wb) && (wb == 0 || wb == 1)) {
+            info.cameraRows.push_back({L"ホワイトバランス", wb == 0 ? L"オート" : L"マニュアル"});
+        }
+
+        int flash = -1;
+        if (QueryMetaInt(reader.Get(), {
+                L"System.Photo.Flash", L"/app1/ifd/exif/{ushort=37385}", L"/ifd/exif/{ushort=37385}"
+            }, flash) && flash >= 0) {
+            info.cameraRows.push_back({L"フラッシュ", (flash & 1) ? L"発光" : L"非発光"});
+        }
+
+        int meter = 0;
+        if (QueryMetaInt(reader.Get(), {
+                L"System.Photo.MeteringMode", L"/app1/ifd/exif/{ushort=37383}", L"/ifd/exif/{ushort=37383}"
+            }, meter) && meter > 0) {
+            const wchar_t* mName = nullptr;
+            switch (meter) {
+            case 1: mName = L"平均"; break;
+            case 2: mName = L"中央重点"; break;
+            case 3: mName = L"スポット"; break;
+            case 4: mName = L"マルチスポット"; break;
+            case 5: mName = L"マルチパターン"; break;
+            case 6: mName = L"部分測光"; break;
+            }
+            if (mName) info.cameraRows.push_back({L"測光モード", mName});
+        }
+
+        int cs = 0;
+        if (QueryMetaInt(reader.Get(), {L"/app1/ifd/exif/{ushort=40961}", L"/ifd/exif/{ushort=40961}"}, cs)) {
+            if (cs == 1) info.cameraRows.push_back({L"色空間", L"sRGB"});
+            else if (cs == 65535) info.cameraRows.push_back({L"色空間", L"Uncalibrated"});
+        }
+
+        if (ori > 1) {
+            info.cameraRows.push_back({L"EXIF 向き", OrientationText(ori)});
+        }
+
+        std::wstring sw;
+        if (QueryMetaString(reader.Get(), {L"System.ApplicationName", L"/app1/ifd/{ushort=305}", L"/ifd/{ushort=305}"}, sw)) {
+            info.cameraRows.push_back({L"ソフト", sw});
+        }
+
+        double lat = 0.0, lon = 0.0;
+        if (QueryGpsCoord(reader.Get(),
+                          {L"/app1/ifd/gps/{ushort=2}", L"/ifd/gps/{ushort=2}"},
+                          {L"/app1/ifd/gps/{ushort=1}", L"/ifd/gps/{ushort=1}"}, lat) &&
+            QueryGpsCoord(reader.Get(),
+                          {L"/app1/ifd/gps/{ushort=4}", L"/ifd/gps/{ushort=4}"},
+                          {L"/app1/ifd/gps/{ushort=3}", L"/ifd/gps/{ushort=3}"}, lon)) {
+            wchar_t gb[96];
+            swprintf_s(gb, L"%.6f, %.6f", lat, lon);
+            info.cameraRows.push_back({L"GPS", gb});
+        }
+
+        info.hasExif = !info.cameraRows.empty();
+    }
+
+    // コピー用サマリ文字列
+    for (const auto& r : info.fileRows) {
+        info.summaryText += r.label + L": " + r.value + L"\r\n";
+    }
+    if (!info.cameraRows.empty()) {
+        info.summaryText += L"\r\n[EXIF]\r\n";
+        for (const auto& r : info.cameraRows) {
+            info.summaryText += r.label + L": " + r.value + L"\r\n";
+        }
+    }
+    return info;
+}
+
 } // namespace ImageDecoder

@@ -46,6 +46,10 @@ enum VHot : int {
     VH_PIN,
     VH_NEW_WIN,
     VH_SYNC_CATALOG,
+    VH_EXIF,
+    VH_EXIF_PANEL,
+    VH_EXIF_COPY,
+    VH_EXIF_CLOSE,
     VH_ROTATE,
     VH_FLIP,
     VH_FIT,
@@ -472,6 +476,7 @@ void ViewerWindow::OpenFolderInternal(const std::wstring& dir, const std::wstrin
         (res_.settings->sortField == SortField::Resolution);
     scanner_.Start(hwnd_, folder_, *res_.settings, needDims, scanGen_);
     UpdateTitle();
+    if (exifOpen_) RefreshExifIfNeeded();
     needsRepaint_ = true;
 }
 
@@ -968,11 +973,47 @@ void ViewerWindow::SyncCatalogToCurrent() {
     Toast(L"カタログ表示を同期しました", 1);
 }
 
+void ViewerWindow::RefreshExifIfNeeded() {
+    if (curIdx_ < 0 || curIdx_ >= static_cast<int>(visibleIndices_.size())) {
+        exifInfo_ = ExifInfo{};
+        return;
+    }
+    const ImageEntry& e = allEntries_[visibleIndices_[curIdx_]];
+    if (exifInfo_.cacheKey == e.cacheKey && exifInfo_.path == e.path) return;
+    exifInfo_ = ImageDecoder::ReadExifInfo(res_.wicFactory, e);
+    exifScroll_ = 0.f;
+}
+
+void ViewerWindow::CopyExifSummary() {
+    RefreshExifIfNeeded();
+    if (exifInfo_.summaryText.empty() || !OpenClipboard(hwnd_)) return;
+    EmptyClipboard();
+    const size_t bytes = (exifInfo_.summaryText.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        if (void* p = GlobalLock(h)) {
+            std::memcpy(p, exifInfo_.summaryText.c_str(), bytes);
+            GlobalUnlock(h);
+            if (!SetClipboardData(CF_UNICODETEXT, h)) GlobalFree(h);
+        } else GlobalFree(h);
+    }
+    CloseClipboard();
+    Toast(L"EXIF 情報をコピーしました", 1);
+}
+
+void ViewerWindow::SetExifOpen(bool open) {
+    exifOpen_ = open;
+    exifScroll_ = 0.f;
+    if (exifOpen_) RefreshExifIfNeeded();
+    needsRepaint_ = true;
+    Paint();
+}
+
 void ViewerWindow::ShowContextMenu(POINT screenPt) {
     enum {
         CMD_PLAY = 1,
         CMD_NEW_WIN,
         CMD_SYNC_CATALOG,
+        CMD_EXIF,
         CMD_PIN,
         CMD_FULLSCREEN,
         CMD_COPY_IMG,
@@ -985,6 +1026,7 @@ void ViewerWindow::ShowContextMenu(POINT screenPt) {
     AppendMenuW(m, MF_STRING, CMD_PLAY, slideshowPlaying_ ? L"スライドショーを一時停止\tSpace" : L"スライドショー再生\tSpace");
     AppendMenuW(m, MF_STRING, CMD_NEW_WIN, L"別のスライドショーウィンドウをもう1つ開く\tCtrl+N");
     AppendMenuW(m, MF_STRING, CMD_SYNC_CATALOG, L"カタログ表示を同期\tS");
+    AppendMenuW(m, MF_STRING | (exifOpen_ ? MF_CHECKED : 0), CMD_EXIF, L"EXIF / 詳細情報\tE");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (topMost_ ? MF_CHECKED : 0), CMD_PIN, L"常に手前に表示\tP");
     AppendMenuW(m, MF_STRING | (fullscreen_ ? MF_CHECKED : 0), CMD_FULLSCREEN, L"フルスクリーン\tF11");
@@ -1004,6 +1046,12 @@ void ViewerWindow::ShowContextMenu(POINT screenPt) {
     case CMD_PLAY:         ToggleSlideshow(); break;
     case CMD_NEW_WIN:      if (res_.onSpawnNewWindow) res_.onSpawnNewWindow(folder_, std::max(0, curIdx_), false); break;
     case CMD_SYNC_CATALOG: SyncCatalogToCurrent(); break;
+    case CMD_EXIF:
+        exifOpen_ = !exifOpen_;
+        exifScroll_ = 0.f;
+        if (exifOpen_) RefreshExifIfNeeded();
+        needsRepaint_ = true;
+        break;
     case CMD_PIN:          ToggleTopMost(); break;
     case CMD_FULLSCREEN:   ToggleFullscreen(); break;
     case CMD_COPY_IMG:     CopyCurrentImage(); break;
@@ -1158,6 +1206,7 @@ void ViewerWindow::Paint() {
 
     DrawImage(W, H);
     DrawOsd(W, H);
+    DrawExifPanel(W, H);
     DrawToast(W, H);
 
     HRESULT hr = dc_->EndDraw();
@@ -1281,6 +1330,8 @@ void ViewerWindow::DrawOsd(float W, float H) {
                   fullscreen_ ? L"解除" : L"全画面", L"", VH_FULLSCREEN, true);
     rx = DrawChip(rx, topY, IC_PIN, C(topMost_ ? Theme::kAccent2 : Theme::kText2), L"", L"", VH_PIN, true);
     rx = DrawChip(rx, topY, IC_NEW_WIN, C(Theme::kAccent2), L"新規", L"", VH_NEW_WIN, true);
+    rx = DrawChip(rx, topY, IC_INFO, C(exifOpen_ ? Theme::kAccent2 : Theme::kText2),
+                  (W >= 860.f) ? L"EXIF" : L"", L"", VH_EXIF, true);
     rx = DrawChip(rx, topY, IC_ROTATE, C(rotDeg_ ? Theme::kAccent2 : Theme::kText2),
                   rotDeg_ ? (std::to_wstring(rotDeg_) + L"°") : L"", L"", VH_ROTATE, true);
     rx = DrawChip(rx, topY, IC_FLIP, C(flipH_ ? Theme::kAccent2 : Theme::kText2), L"", L"", VH_FLIP, true);
@@ -1340,6 +1391,89 @@ void ViewerWindow::DrawOsd(float W, float H) {
         Txt(meta, RectF(bar.right - mw - 14.f, bar.top, bar.right - 12.f, bar.bottom),
             res_.fSmall, C(Theme::kText2, a), DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
+}
+
+void ViewerWindow::DrawExifPanel(float W, float H) {
+    if (!exifOpen_) {
+        exifPanelRc_ = RectF(0, 0, 0, 0);
+        return;
+    }
+    RefreshExifIfNeeded();
+
+    const float pw = std::min(324.f, std::max(240.f, W - 28.f));
+    const float top = 54.f;
+    const float bot = std::max(top + 120.f, H - 68.f);
+    const D2D1_RECT_F panel = RectF(W - pw - 14.f, top, W - 14.f, bot);
+    exifPanelRc_ = panel;
+
+    dc_->FillRoundedRectangle(RoundedRect(panel, 13.f, 13.f), B(C(0x11141E, 0.93f)));
+    dc_->DrawRoundedRectangle(RoundedRect(Inflate(panel, -0.5f), 13.f, 13.f), B(C(0xFFFFFF, 0.13f)), 1.f);
+    AddHot(panel, VH_EXIF_PANEL);
+
+    // ヘッダー
+    const float hdrH = 40.f;
+    const D2D1_RECT_F hdr = RectF(panel.left, panel.top, panel.right, panel.top + hdrH);
+    dc_->DrawLine(Point2F(hdr.left + 12.f, hdr.bottom), Point2F(hdr.right - 12.f, hdr.bottom), B(C(0xFFFFFF, 0.08f)));
+    Ico(IC_INFO, RectF(hdr.left + 10.f, hdr.top, hdr.left + 32.f, hdr.bottom), res_.fIconS, C(Theme::kAccent2));
+    Txt(L"EXIF / 詳細情報", RectF(hdr.left + 34.f, hdr.top, hdr.right - 96.f, hdr.bottom), res_.fBodyB, C(Theme::kText));
+
+    // コピーボタン
+    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 8.f, hdr.right - 40.f, hdr.bottom - 8.f);
+    const float hvCopy = Hov(VH_EXIF_COPY);
+    dc_->FillRoundedRectangle(RoundedRect(copyRc, 6.f, 6.f), B(C(0xFFFFFF, 0.08f + 0.10f * hvCopy)));
+    Txt(L"コピー", copyRc, res_.fTiny, C(Theme::kAccent2), DWRITE_TEXT_ALIGNMENT_CENTER);
+    AddHot(copyRc, VH_EXIF_COPY);
+
+    // 閉じるボタン
+    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 8.f, hdr.right - 10.f, hdr.bottom - 8.f);
+    const float hvCls = Hov(VH_EXIF_CLOSE);
+    if (hvCls > 0.f) dc_->FillRoundedRectangle(RoundedRect(clsRc, 6.f, 6.f), B(C(0xFFFFFF, 0.10f * hvCls)));
+    Ico(IC_CLOSE, clsRc, res_.fIconS, C(Theme::kText2));
+    AddHot(clsRc, VH_EXIF_CLOSE);
+
+    // コンテンツ領域
+    const D2D1_RECT_F body = RectF(panel.left + 12.f, hdr.bottom + 6.f, panel.right - 12.f, panel.bottom - 10.f);
+    exifViewH_ = std::max(1.f, body.bottom - body.top);
+    exifScroll_ = std::clamp(exifScroll_, 0.f, std::max(0.f, exifContentH_ - exifViewH_));
+
+    dc_->PushAxisAlignedClip(body, D2D1_ANTIALIAS_MODE_ALIASED);
+    float y = body.top + 4.f - exifScroll_;
+    const float lblW = 94.f;
+    const float rowH = 22.f;
+
+    auto drawSection = [&](const std::wstring& title, const std::vector<ExifRow>& rows) {
+        Txt(title, RectF(body.left, y, body.right, y + 18.f), res_.fSmallB, C(Theme::kAccent2));
+        y += 22.f;
+        for (const auto& r : rows) {
+            Txt(r.label, RectF(body.left, y, body.left + lblW, y + rowH), res_.fSmall, C(Theme::kText3));
+            Txt(r.value, RectF(body.left + lblW + 4.f, y, body.right - 6.f, y + rowH),
+                res_.fSmallB, C(Theme::kText));
+            y += rowH;
+        }
+        y += 10.f;
+    };
+
+    if (!exifInfo_.fileRows.empty()) {
+        drawSection(L"ファイル情報", exifInfo_.fileRows);
+    }
+    if (!exifInfo_.cameraRows.empty()) {
+        drawSection(L"撮影情報 (EXIF)", exifInfo_.cameraRows);
+    } else {
+        Txt(L"撮影情報 (EXIF)", RectF(body.left, y, body.right, y + 18.f), res_.fSmallB, C(Theme::kAccent2));
+        y += 24.f;
+        Txt(L"この画像には EXIF 撮影情報がありません", RectF(body.left, y, body.right, y + 22.f), res_.fSmall, C(Theme::kText3));
+        y += 26.f;
+    }
+
+    exifContentH_ = (y + exifScroll_) - body.top + 6.f;
+    if (exifContentH_ > exifViewH_ + 1.f) {
+        const float th = std::max(24.f, exifViewH_ * (exifViewH_ / exifContentH_));
+        const float ratio = exifScroll_ / std::max(1.f, exifContentH_ - exifViewH_);
+        const float ty = body.top + ratio * (exifViewH_ - th);
+        dc_->FillRoundedRectangle(RoundedRect(RectF(body.right - 4.f, ty, body.right, ty + th), 2.f, 2.f),
+                                  B(C(0xFFFFFF, 0.24f)));
+    }
+    dc_->PopAxisAlignedClip();
 }
 
 void ViewerWindow::DrawToast(float W, float H) {
@@ -1423,6 +1557,21 @@ void ViewerWindow::HandleHotClick(int id) {
     case VH_PIN:          ToggleTopMost(); return;
     case VH_NEW_WIN:      if (res_.onSpawnNewWindow) res_.onSpawnNewWindow(folder_, std::max(0, curIdx_), false); return;
     case VH_SYNC_CATALOG: SyncCatalogToCurrent(); return;
+    case VH_EXIF:
+        exifOpen_ = !exifOpen_;
+        exifScroll_ = 0.f;
+        if (exifOpen_) RefreshExifIfNeeded();
+        needsRepaint_ = true;
+        return;
+    case VH_EXIF_CLOSE:
+        exifOpen_ = false;
+        needsRepaint_ = true;
+        return;
+    case VH_EXIF_COPY:
+        CopyExifSummary();
+        return;
+    case VH_EXIF_PANEL:
+        return;
     case VH_ROTATE:       rotDeg_ = (rotDeg_ + 90) % 360; needsRepaint_ = true; return;
     case VH_FLIP:        flipH_ = !flipH_; needsRepaint_ = true; return;
     case VH_FIT:         zoom_ = 1.f; customZoom_ = false; panX_ = panY_ = 0.f; needsRepaint_ = true; return;
@@ -1510,7 +1659,9 @@ void ViewerWindow::OnLButtonDown(float x, float y, bool dblClick) {
         return;
     }
     clickPendingToggleOsd_ = false;
-    lastOsdActivity_ = now_;
+    if (hit != VH_EXIF_PANEL && hit != VH_EXIF_COPY && hit != VH_EXIF_CLOSE) {
+        lastOsdActivity_ = now_;
+    }
     HandleHotClick(hit);
 }
 
@@ -1541,6 +1692,18 @@ void ViewerWindow::OnRButtonUp(float x, float y) {
 
 void ViewerWindow::OnMouseWheel(int delta, WPARAM keys) {
     const float steps = static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA);
+    if (exifOpen_) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd_, &pt);
+        const float cx = pt.x * 96.f / dpi_;
+        const float cy = pt.y * 96.f / dpi_;
+        if (PtIn(exifPanelRc_, cx, cy)) {
+            exifScroll_ = std::clamp(exifScroll_ - steps * 44.f, 0.f, std::max(0.f, exifContentH_ - exifViewH_));
+            needsRepaint_ = true;
+            return;
+        }
+    }
     const bool ctrl = (keys & MK_CONTROL) != 0;
     if (ctrl || !res_.settings->wheelNavInViewer) {
         const float factor = (steps > 0) ? 1.18f : (1.f / 1.18f);
@@ -1565,6 +1728,7 @@ void ViewerWindow::OnKeyDown(WPARAM vk, LPARAM lParam) {
     if (vk == VK_PRIOR) { if (!isRepeat || !scanner_.Running()) MoveFolder(-1); return; }
     if (vk == VK_NEXT)  { if (!isRepeat || !scanner_.Running()) MoveFolder(+1); return; }
     if (vk == VK_ESCAPE) {
+        if (exifOpen_) { exifOpen_ = false; needsRepaint_ = true; return; }
         if (fullscreen_) { ToggleFullscreen(); return; }
         CloseWindow();
         return;
@@ -1579,6 +1743,14 @@ void ViewerWindow::OnKeyDown(WPARAM vk, LPARAM lParam) {
     case VK_END:    if (!visibleIndices_.empty()) ShowIndex(static_cast<int>(visibleIndices_.size()) - 1, 1, false); break;
     case VK_SPACE:  ToggleSlideshow(); break;
     case VK_RETURN: CloseWindow(); break;
+    case 'E':
+        if (!ctrl && !alt) {
+            exifOpen_ = !exifOpen_;
+            exifScroll_ = 0.f;
+            if (exifOpen_) RefreshExifIfNeeded();
+            needsRepaint_ = true;
+        }
+        break;
     case 'I':
         if (osdAlpha_ >= 0.35f) {
             lastOsdActivity_ = -10.0;

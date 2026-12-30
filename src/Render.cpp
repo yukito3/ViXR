@@ -255,6 +255,7 @@ void App::RenderScene(ID2D1DeviceContext5* dc) {
         DrawViewerOsd(L);
     }
 
+    DrawExifPanel(L);
     DrawSettingsDrawer(L);
     DrawToast(L);
 
@@ -333,6 +334,7 @@ void App::DrawTitleBar(const LayoutRects& L) {
     rightBtn(IC_MINIMIZE, H_MINIMIZE);
     rx -= 6.f;
     rightBtn(IC_SETTINGS, H_SETTINGS, settingsOpen_);
+    rightBtn(IC_INFO, H_EXIF_TOGGLE, exifOpen_);
     rightBtn(IC_TREE, H_TOGGLE_TREE, settings_.showTree);
     rightBtn(IC_SUBFOLDER, H_TOGGLE_SUBFOLDERS, settings_.includeSubfolders);
 
@@ -1101,6 +1103,8 @@ void App::DrawViewerOsd(const LayoutRects& L) {
     rx = DrawChip(rx, topY, IC_SETTINGS, C(settingsOpen_ ? Theme::kAccent2 : Theme::kText2), false, L"", L"", H_SETTINGS, true);
     rx = DrawChip(rx, topY, IC_FULLSCREEN, C(fullscreen_ ? Theme::kAccent2 : Theme::kText2), false,
                   fullscreen_ ? L"解除" : L"全画面", L"", H_V_FULLSCREEN, true);
+    rx = DrawChip(rx, topY, IC_INFO, C(exifOpen_ ? Theme::kAccent2 : Theme::kText2), false,
+                  (L.W >= 820.f) ? L"EXIF" : L"", L"", H_EXIF_TOGGLE, true);
     rx = DrawChip(rx, topY, IC_ROTATE, C(viewRotDeg_ ? Theme::kAccent2 : Theme::kText2), false,
                   viewRotDeg_ ? (std::to_wstring(viewRotDeg_) + L"°") : L"", L"", H_V_ROTATE, true);
     rx = DrawChip(rx, topY, IC_FLIP, C(viewFlipH_ ? Theme::kAccent2 : Theme::kText2), false, L"", L"", H_V_FLIP, true);
@@ -1164,6 +1168,93 @@ void App::DrawViewerOsd(const LayoutRects& L) {
         Txt(meta, RectF(bar.right - mw - 14.f, bar.top, bar.right - 12.f, bar.bottom),
             fSmall_.Get(), C(Theme::kText2, a), DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
+}
+
+// ---------------------------------------------------------------------------
+// EXIF / 詳細情報パネル（カタログ・同一窓ビューア共通）
+// ---------------------------------------------------------------------------
+
+void App::DrawExifPanel(const LayoutRects& L) {
+    if (!exifOpen_) {
+        exifPanelRc_ = RectF(0, 0, 0, 0);
+        return;
+    }
+    RefreshExifIfNeeded();
+
+    const float pw = std::min(324.f, std::max(240.f, L.W - 28.f));
+    const float top = (mode_ == ViewMode::Catalog) ? (L.toolbar.bottom + 8.f) : 54.f;
+    const float bot = (mode_ == ViewMode::Catalog) ? std::max(top + 120.f, L.status.top - 8.f)
+                                                   : std::max(top + 120.f, L.H - 68.f);
+    const D2D1_RECT_F panel = RectF(L.W - pw - 14.f, top, L.W - 14.f, bot);
+    exifPanelRc_ = panel;
+
+    curDc_->FillRoundedRectangle(RoundedRect(panel, 13.f, 13.f), B(C(0x11141E, 0.94f)));
+    curDc_->DrawRoundedRectangle(RoundedRect(Inflate(panel, -0.5f), 13.f, 13.f), B(C(0xFFFFFF, 0.13f)), 1.f);
+    AddHot(panel, H_EXIF_PANEL);
+
+    const float hdrH = 40.f;
+    const D2D1_RECT_F hdr = RectF(panel.left, panel.top, panel.right, panel.top + hdrH);
+    curDc_->DrawLine(Point2F(hdr.left + 12.f, hdr.bottom), Point2F(hdr.right - 12.f, hdr.bottom), B(C(0xFFFFFF, 0.08f)));
+    Ico(IC_INFO, RectF(hdr.left + 10.f, hdr.top, hdr.left + 32.f, hdr.bottom), fIconS_.Get(), C(Theme::kAccent2));
+    Txt(L"EXIF / 詳細情報", RectF(hdr.left + 34.f, hdr.top, hdr.right - 96.f, hdr.bottom), fBodyB_.Get(), C(Theme::kText));
+
+    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 8.f, hdr.right - 40.f, hdr.bottom - 8.f);
+    const float hvCopy = Hov(H_EXIF_COPY);
+    curDc_->FillRoundedRectangle(RoundedRect(copyRc, 6.f, 6.f), B(C(0xFFFFFF, 0.08f + 0.10f * hvCopy)));
+    Txt(L"コピー", copyRc, fTiny_.Get(), C(Theme::kAccent2), DWRITE_TEXT_ALIGNMENT_CENTER);
+    AddHot(copyRc, H_EXIF_COPY);
+
+    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 8.f, hdr.right - 10.f, hdr.bottom - 8.f);
+    const float hvCls = Hov(H_EXIF_CLOSE);
+    if (hvCls > 0.f) curDc_->FillRoundedRectangle(RoundedRect(clsRc, 6.f, 6.f), B(C(0xFFFFFF, 0.10f * hvCls)));
+    Ico(IC_CLOSE, clsRc, fIconS_.Get(), C(Theme::kText2));
+    AddHot(clsRc, H_EXIF_CLOSE);
+
+    const D2D1_RECT_F body = RectF(panel.left + 12.f, hdr.bottom + 6.f, panel.right - 12.f, panel.bottom - 10.f);
+    exifViewH_ = std::max(1.f, body.bottom - body.top);
+    exifScroll_ = std::clamp(exifScroll_, 0.f, std::max(0.f, exifContentH_ - exifViewH_));
+
+    curDc_->PushAxisAlignedClip(body, D2D1_ANTIALIAS_MODE_ALIASED);
+    float y = body.top + 4.f - exifScroll_;
+    const float lblW = 94.f;
+    const float rowH = 22.f;
+
+    auto drawSection = [&](const std::wstring& title, const std::vector<ExifRow>& rows) {
+        Txt(title, RectF(body.left, y, body.right, y + 18.f), fSmallB_.Get(), C(Theme::kAccent2));
+        y += 22.f;
+        for (const auto& r : rows) {
+            Txt(r.label, RectF(body.left, y, body.left + lblW, y + rowH), fSmall_.Get(), C(Theme::kText3));
+            Txt(r.value, RectF(body.left + lblW + 4.f, y, body.right - 6.f, y + rowH), fSmallB_.Get(), C(Theme::kText));
+            y += rowH;
+        }
+        y += 10.f;
+    };
+
+    if (exifInfo_.fileRows.empty()) {
+        Txt(L"画像を選択すると EXIF / 詳細情報を表示します",
+            RectF(body.left, y + 12.f, body.right, y + 36.f), fSmall_.Get(), C(Theme::kText3));
+        y += 44.f;
+    } else {
+        drawSection(L"ファイル情報", exifInfo_.fileRows);
+        if (!exifInfo_.cameraRows.empty()) {
+            drawSection(L"撮影情報 (EXIF)", exifInfo_.cameraRows);
+        } else {
+            Txt(L"撮影情報 (EXIF)", RectF(body.left, y, body.right, y + 18.f), fSmallB_.Get(), C(Theme::kAccent2));
+            y += 24.f;
+            Txt(L"この画像には EXIF 撮影情報がありません", RectF(body.left, y, body.right, y + 22.f), fSmall_.Get(), C(Theme::kText3));
+            y += 26.f;
+        }
+    }
+
+    exifContentH_ = (y + exifScroll_) - body.top + 6.f;
+    if (exifContentH_ > exifViewH_ + 1.f) {
+        const float th = std::max(24.f, exifViewH_ * (exifViewH_ / exifContentH_));
+        const float ratio = exifScroll_ / std::max(1.f, exifContentH_ - exifViewH_);
+        const float ty = body.top + ratio * (exifViewH_ - th);
+        curDc_->FillRoundedRectangle(RoundedRect(RectF(body.right - 4.f, ty, body.right, ty + th), 2.f, 2.f),
+                                     B(C(0xFFFFFF, 0.24f)));
+    }
+    curDc_->PopAxisAlignedClip();
 }
 
 // ---------------------------------------------------------------------------

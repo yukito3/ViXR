@@ -64,6 +64,20 @@ struct ImageEntry {
     uint64_t     cacheKey = 0;     // パス+mtime+size の FNV-1a ハッシュ
 };
 
+struct ExifRow {
+    std::wstring label;
+    std::wstring value;
+};
+
+struct ExifInfo {
+    uint64_t             cacheKey = 0;
+    std::wstring         path;
+    bool                 hasExif = false;
+    std::vector<ExifRow> fileRows;
+    std::vector<ExifRow> cameraRows;
+    std::wstring         summaryText;
+};
+
 struct DecodedBitmap {
     int                  width = 0;
     int                  height = 0;
