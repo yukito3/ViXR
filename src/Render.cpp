@@ -334,8 +334,6 @@ void App::DrawTitleBar(const LayoutRects& L) {
     rightBtn(IC_MINIMIZE, H_MINIMIZE);
     rx -= 6.f;
     rightBtn(IC_SETTINGS, H_SETTINGS, settingsOpen_);
-    rightBtn(IC_INFO, H_EXIF_TOGGLE, exifOpen_);
-    rightBtn(IC_TREE, H_TOGGLE_TREE, settings_.showTree);
     rightBtn(IC_SUBFOLDER, H_TOGGLE_SUBFOLDERS, settings_.includeSubfolders);
 
     // 除外フィルタ状態ピル
@@ -514,8 +512,33 @@ void App::DrawCatalogToolbar(const LayoutRects& L) {
     curDc_->FillRectangle(tb, B(C(Theme::kBg)));
     curDc_->DrawLine(Point2F(tb.left, tb.bottom - 0.5f), Point2F(tb.right, tb.bottom - 0.5f), B(C(0xFFFFFF, 0.06f)));
 
-    float x = tb.left + 14.f;
+    float x = tb.left + 12.f;
     const float cy = (tb.top + tb.bottom) * 0.5f;
+
+    auto drawToggleBtn = [&](const D2D1_RECT_F& rc, const wchar_t* glyph, const std::wstring& lbl, bool on, int id) {
+        const float hv = Hov(id);
+        if (on) {
+            curDc_->FillRoundedRectangle(RoundedRect(rc, 7.f, 7.f), B(C(Theme::kAccent1, 0.22f + 0.10f * hv)));
+            curDc_->DrawRoundedRectangle(RoundedRect(Inflate(rc, -0.5f), 7.f, 7.f),
+                                         B(C(Theme::kAccent2, 0.55f + 0.20f * hv)), 1.f);
+        } else {
+            curDc_->FillRoundedRectangle(RoundedRect(rc, 7.f, 7.f), B(C(0xFFFFFF, 0.06f + 0.08f * hv)));
+            curDc_->DrawRoundedRectangle(RoundedRect(Inflate(rc, -0.5f), 7.f, 7.f),
+                                         B(C(0xFFFFFF, 0.08f + 0.08f * hv)), 1.f);
+        }
+        Ico(glyph, RectF(rc.left + 6.f, rc.top, rc.left + 22.f, rc.bottom), fIconXS_.Get(),
+            C(on ? Theme::kAccent2 : Theme::kText2));
+        Txt(lbl, RectF(rc.left + 23.f, rc.top, rc.right - 6.f, rc.bottom), fSmallB_.Get(),
+            C(on ? Theme::kText : Theme::kText2));
+        AddHot(rc, id);
+    };
+
+    // 左端: フォルダツリー表示有無トグルボタン
+    {
+        const float fw = 76.f;
+        drawToggleBtn(RectF(x, cy - 13.f, x + fw, cy + 13.f), IC_TREE, L"フォルダ", settings_.showTree, H_TOGGLE_TREE);
+        x += fw + 12.f;
+    }
 
     // 件数バッジ＋プログレッシブスキャン中スピナー
     if (!visibleIndices_.empty()) {
@@ -564,8 +587,15 @@ void App::DrawCatalogToolbar(const LayoutRects& L) {
         }
     }
 
-    // 右側から配置: スライドショー開始ボタン → サムネイルサイズスライダー → ソート
-    float rx = tb.right - 14.f;
+    // 右側から配置: EXIF 表示有無 → スライドショー開始ボタン → サムネイルサイズスライダー → ソート
+    float rx = tb.right - 12.f;
+
+    // 右端: EXIF 表示有無トグルボタン
+    {
+        const float ew = 64.f;
+        drawToggleBtn(RectF(rx - ew, cy - 13.f, rx, cy + 13.f), IC_INFO, L"EXIF", exifOpen_, H_EXIF_TOGGLE);
+        rx -= ew + 10.f;
+    }
 
     // スライドショー開始ボタン（別ウィンドウ時は押すたびに独立スライドショー窓を追加起動）
     {
