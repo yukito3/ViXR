@@ -334,7 +334,6 @@ void App::DrawTitleBar(const LayoutRects& L) {
     rightBtn(IC_MINIMIZE, H_MINIMIZE);
     rx -= 6.f;
     rightBtn(IC_SETTINGS, H_SETTINGS, settingsOpen_);
-    rightBtn(IC_SUBFOLDER, H_TOGGLE_SUBFOLDERS, settings_.includeSubfolders);
 
     // 除外フィルタ状態ピル
     {
@@ -533,11 +532,14 @@ void App::DrawCatalogToolbar(const LayoutRects& L) {
         AddHot(rc, id);
     };
 
-    // 左端: フォルダツリー表示有無トグルボタン
+    // 左端: フォルダツリー表示 & サブフォルダ含有トグルボタン
     {
-        const float fw = 76.f;
-        drawToggleBtn(RectF(x, cy - 13.f, x + fw, cy + 13.f), IC_TREE, L"フォルダ", settings_.showTree, H_TOGGLE_TREE);
-        x += fw + 12.f;
+        const float tw = 70.f;
+        drawToggleBtn(RectF(x, cy - 13.f, x + tw, cy + 13.f), IC_TREE, L"ツリー", settings_.showTree, H_TOGGLE_TREE);
+        x += tw + 6.f;
+        const float sw = 98.f;
+        drawToggleBtn(RectF(x, cy - 13.f, x + sw, cy + 13.f), IC_SUBFOLDER, L"サブフォルダ", settings_.includeSubfolders, H_TOGGLE_SUBFOLDERS);
+        x += sw + 12.f;
     }
 
     // 件数バッジ＋プログレッシブスキャン中スピナー
