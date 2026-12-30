@@ -995,22 +995,27 @@ void App::DrawStatusBar(const LayoutRects& L) {
 
 void App::DrawViewer(const LayoutRects& L) {
     const D2D1_RECT_F st = L.stage;
+    const float stW = std::max(1.f, st.right - st.left);
+    const float stH = std::max(1.f, st.bottom - st.top);
     curDc_->FillRectangle(st, B(C(Theme::kStageBg)));
+    curDc_->PushAxisAlignedClip(st, D2D1_ANTIALIAS_MODE_ALIASED);
 
     if (viewerVisIdx_ < 0 || viewerVisIdx_ >= static_cast<int>(visibleIndices_.size())) {
         if (scanner_.Running()) {
-            DrawSpinner(L.W * 0.5f, L.H * 0.5f, 15.f, C(Theme::kAccent2));
+            DrawSpinner(st.left + stW * 0.5f, st.top + stH * 0.5f, 15.f, C(Theme::kAccent2));
         }
+        curDc_->PopAxisAlignedClip();
         return;
     }
     const ImageEntry& e = allEntries_[visibleIndices_[viewerVisIdx_]];
 
     if (viewerImg_ && viewerImg_->failed) {
-        const float cx = L.W * 0.5f, cy = L.H * 0.5f;
+        const float cx = st.left + stW * 0.5f, cy = st.top + stH * 0.5f;
         Ico(IC_WARNING, RectF(cx - 28.f, cy - 64.f, cx + 28.f, cy - 16.f), fIconL_.Get(), C(Theme::kAmber));
         Txt(viewerImg_->error.empty() ? L"画像を読み込めませんでした" : viewerImg_->error,
-            RectF(24.f, cy - 8.f, L.W - 24.f, cy + 20.f), fBodyB_.Get(), C(Theme::kText), DWRITE_TEXT_ALIGNMENT_CENTER);
-        Txt(e.name, RectF(24.f, cy + 22.f, L.W - 24.f, cy + 44.f), fSmall_.Get(), C(Theme::kText2), DWRITE_TEXT_ALIGNMENT_CENTER);
+            RectF(st.left + 24.f, cy - 8.f, st.right - 24.f, cy + 20.f), fBodyB_.Get(), C(Theme::kText), DWRITE_TEXT_ALIGNMENT_CENTER);
+        Txt(e.name, RectF(st.left + 24.f, cy + 22.f, st.right - 24.f, cy + 44.f), fSmall_.Get(), C(Theme::kText2), DWRITE_TEXT_ALIGNMENT_CENTER);
+        curDc_->PopAxisAlignedClip();
         return;
     }
 
@@ -1026,15 +1031,16 @@ void App::DrawViewer(const LayoutRects& L) {
     }
 
     if (!drawBmp && !drawSvg) {
-        const float cx = L.W * 0.5f, cy = L.H * 0.5f;
+        const float cx = st.left + stW * 0.5f, cy = st.top + stH * 0.5f;
         DrawSpinner(cx, cy, 15.f, C(Theme::kAccent2));
         if (now_ - viewerWaitSince_ > 1.2) {
             wchar_t stBuf[96];
             swprintf_s(stBuf, L"画像を読み込み中…（実行 %d / 待機 %d）",
                        preloadEngine_.ActiveDecodeCount(), preloadEngine_.QueuedCount());
-            Txt(stBuf, RectF(24.f, cy + 28.f, L.W - 24.f, cy + 52.f),
+            Txt(stBuf, RectF(st.left + 24.f, cy + 28.f, st.right - 24.f, cy + 52.f),
                 fSmall_.Get(), C(Theme::kText3), DWRITE_TEXT_ALIGNMENT_CENTER);
         }
+        curDc_->PopAxisAlignedClip();
         return;
     }
 
@@ -1052,11 +1058,11 @@ void App::DrawViewer(const LayoutRects& L) {
     const bool rotSwap = (viewRotDeg_ == 90 || viewRotDeg_ == 270);
     const float effW = rotSwap ? srcH : srcW;
     const float effH = rotSwap ? srcW : srcH;
-    const float fitScale = std::min(L.W / effW, L.H / effH);
+    const float fitScale = std::min(stW / effW, stH / effH);
     const float scale = fitScale * zoom_;
 
-    const float cx = L.W * 0.5f + panX_;
-    const float cy = L.H * 0.5f + panY_;
+    const float cx = st.left + stW * 0.5f + panX_;
+    const float cy = st.top + stH * 0.5f + panY_;
 
     D2D1_MATRIX_3X2_F xf =
         Matrix3x2F::Translation(-srcW * 0.5f, -srcH * 0.5f) *
@@ -1082,13 +1088,16 @@ void App::DrawViewer(const LayoutRects& L) {
     curDc_->SetTransform(Matrix3x2F::Identity());
 
     if (isPlaceholder) {
-        DrawSpinner(L.W - 28.f, L.H - 68.f, 8.f, C(Theme::kAccent2, 0.8f));
+        DrawSpinner(st.right - 28.f, st.bottom - 68.f, 8.f, C(Theme::kAccent2, 0.8f));
     }
+    curDc_->PopAxisAlignedClip();
 }
 
 void App::DrawViewerOsd(const LayoutRects& L) {
     if (osdAlpha_ <= 0.02f) return;
     const float a = osdAlpha_;
+    const float stW = std::max(1.f, L.stage.right - L.stage.left);
+    const float stH = std::max(1.f, L.stage.bottom - L.stage.top);
 
     // 上部左右のフローティングチップ
     float lx = 14.f;
@@ -1098,13 +1107,13 @@ void App::DrawViewerOsd(const LayoutRects& L) {
     lx = DrawChip(lx, topY, IC_FOLDER, C(Theme::kText2), false, FileNamePart(currentFolder_), L"", H_NONE, false);
     lx = DrawChip(lx, topY, IC_SKIP_FWD, C(Theme::kText2), false, L"", L"", H_V_FOLDER_NEXT, false);
 
-    float rx = L.W - 14.f;
+    float rx = stW - 14.f;
     rx = DrawChip(rx, topY, IC_CLOSE, C(Theme::kText2), false, L"", L"", H_V_CLOSE_VIEWER, true);
     rx = DrawChip(rx, topY, IC_SETTINGS, C(settingsOpen_ ? Theme::kAccent2 : Theme::kText2), false, L"", L"", H_SETTINGS, true);
     rx = DrawChip(rx, topY, IC_FULLSCREEN, C(fullscreen_ ? Theme::kAccent2 : Theme::kText2), false,
                   fullscreen_ ? L"解除" : L"全画面", L"", H_V_FULLSCREEN, true);
     rx = DrawChip(rx, topY, IC_INFO, C(exifOpen_ ? Theme::kAccent2 : Theme::kText2), false,
-                  (L.W >= 820.f) ? L"EXIF" : L"", L"", H_EXIF_TOGGLE, true);
+                  (stW >= 820.f) ? L"EXIF" : L"", L"", H_EXIF_TOGGLE, true);
     rx = DrawChip(rx, topY, IC_ROTATE, C(viewRotDeg_ ? Theme::kAccent2 : Theme::kText2), false,
                   viewRotDeg_ ? (std::to_wstring(viewRotDeg_) + L"°") : L"", L"", H_V_ROTATE, true);
     rx = DrawChip(rx, topY, IC_FLIP, C(viewFlipH_ ? Theme::kAccent2 : Theme::kText2), false, L"", L"", H_V_FLIP, true);
@@ -1115,24 +1124,24 @@ void App::DrawViewerOsd(const LayoutRects& L) {
     }
 
     // 左右エッジの控えめなナビゲーション矢印
-    if (L.W > 500.f) {
+    if (stW > 420.f) {
         auto edgeArrow = [&](const D2D1_RECT_F& rc, const wchar_t* glyph, int id) {
             const float hv = Hov(id);
             curDc_->FillRoundedRectangle(RoundedRect(rc, 20.f, 20.f), B(C(0x0A0C12, (0.45f + 0.35f * hv) * a)));
             Ico(glyph, rc, fIcon_.Get(), C(Theme::kText, (0.75f + 0.25f * hv) * a));
             if (a > 0.2f) AddHot(rc, id);
         };
-        const float my = L.H * 0.5f;
+        const float my = stH * 0.5f;
         edgeArrow(RectF(16.f, my - 26.f, 56.f, my + 26.f), IC_CHEV_LEFT, H_V_PREV);
-        edgeArrow(RectF(L.W - 56.f, my - 26.f, L.W - 16.f, my + 26.f), IC_CHEV_RIGHT, H_V_NEXT);
+        edgeArrow(RectF(stW - 56.f, my - 26.f, stW - 16.f, my + 26.f), IC_CHEV_RIGHT, H_V_NEXT);
     }
 
     // 下部フローティングコントロール＆情報バー
     if (viewerVisIdx_ >= 0 && viewerVisIdx_ < static_cast<int>(visibleIndices_.size())) {
         const ImageEntry& e = allEntries_[visibleIndices_[viewerVisIdx_]];
         const float barH = 44.f;
-        const float barW = std::min(L.W - 28.f, 920.f);
-        const D2D1_RECT_F bar = RectF((L.W - barW) * 0.5f, L.H - barH - 14.f, (L.W + barW) * 0.5f, L.H - 14.f);
+        const float barW = std::min(stW - 28.f, 920.f);
+        const D2D1_RECT_F bar = RectF((stW - barW) * 0.5f, stH - barH - 14.f, (stW + barW) * 0.5f, stH - 14.f);
         curDc_->FillRoundedRectangle(RoundedRect(bar, 13.f, 13.f), B(C(0x0D0F16, 0.84f * a)));
         curDc_->DrawRoundedRectangle(RoundedRect(Inflate(bar, -0.5f), 13.f, 13.f), B(C(0xFFFFFF, 0.12f * a)), 1.f);
 
@@ -1175,36 +1184,33 @@ void App::DrawViewerOsd(const LayoutRects& L) {
 // ---------------------------------------------------------------------------
 
 void App::DrawExifPanel(const LayoutRects& L) {
-    if (!exifOpen_) {
+    if (!exifOpen_ || L.exif.right <= L.exif.left) {
         exifPanelRc_ = RectF(0, 0, 0, 0);
         return;
     }
     RefreshExifIfNeeded();
 
-    const float pw = std::min(324.f, std::max(240.f, L.W - 28.f));
-    const float top = (mode_ == ViewMode::Catalog) ? (L.toolbar.bottom + 8.f) : 54.f;
-    const float bot = (mode_ == ViewMode::Catalog) ? std::max(top + 120.f, L.status.top - 8.f)
-                                                   : std::max(top + 120.f, L.H - 68.f);
-    const D2D1_RECT_F panel = RectF(L.W - pw - 14.f, top, L.W - 14.f, bot);
+    const D2D1_RECT_F panel = L.exif;
     exifPanelRc_ = panel;
 
-    curDc_->FillRoundedRectangle(RoundedRect(panel, 13.f, 13.f), B(C(0x11141E, 0.94f)));
-    curDc_->DrawRoundedRectangle(RoundedRect(Inflate(panel, -0.5f), 13.f, 13.f), B(C(0xFFFFFF, 0.13f)), 1.f);
+    curDc_->FillRectangle(panel, B(C(Theme::kPanel)));
+    curDc_->DrawLine(Point2F(panel.left + 0.5f, panel.top), Point2F(panel.left + 0.5f, panel.bottom),
+                     B(C(0xFFFFFF, 0.09f)));
     AddHot(panel, H_EXIF_PANEL);
 
-    const float hdrH = 40.f;
+    const float hdrH = 42.f;
     const D2D1_RECT_F hdr = RectF(panel.left, panel.top, panel.right, panel.top + hdrH);
     curDc_->DrawLine(Point2F(hdr.left + 12.f, hdr.bottom), Point2F(hdr.right - 12.f, hdr.bottom), B(C(0xFFFFFF, 0.08f)));
     Ico(IC_INFO, RectF(hdr.left + 10.f, hdr.top, hdr.left + 32.f, hdr.bottom), fIconS_.Get(), C(Theme::kAccent2));
     Txt(L"EXIF / 詳細情報", RectF(hdr.left + 34.f, hdr.top, hdr.right - 96.f, hdr.bottom), fBodyB_.Get(), C(Theme::kText));
 
-    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 8.f, hdr.right - 40.f, hdr.bottom - 8.f);
+    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 9.f, hdr.right - 40.f, hdr.bottom - 9.f);
     const float hvCopy = Hov(H_EXIF_COPY);
     curDc_->FillRoundedRectangle(RoundedRect(copyRc, 6.f, 6.f), B(C(0xFFFFFF, 0.08f + 0.10f * hvCopy)));
     Txt(L"コピー", copyRc, fTiny_.Get(), C(Theme::kAccent2), DWRITE_TEXT_ALIGNMENT_CENTER);
     AddHot(copyRc, H_EXIF_COPY);
 
-    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 8.f, hdr.right - 10.f, hdr.bottom - 8.f);
+    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 9.f, hdr.right - 10.f, hdr.bottom - 9.f);
     const float hvCls = Hov(H_EXIF_CLOSE);
     if (hvCls > 0.f) curDc_->FillRoundedRectangle(RoundedRect(clsRc, 6.f, 6.f), B(C(0xFFFFFF, 0.10f * hvCls)));
     Ico(IC_CLOSE, clsRc, fIconS_.Get(), C(Theme::kText2));

@@ -838,8 +838,11 @@ LayoutRects App::ComputeLayout() const {
     L.W = static_cast<float>(rc.right - rc.left) * 96.f / dpi_;
     L.H = static_cast<float>(rc.bottom - rc.top) * 96.f / dpi_;
 
+    const float exifW = (exifOpen_ && L.W > 520.f) ? std::min(316.f, std::max(236.f, L.W * 0.28f)) : 0.f;
+
     if (mode_ == ViewMode::Viewer) {
-        L.stage = RectF(0, 0, L.W, L.H);
+        L.stage = RectF(0, 0, L.W - exifW, L.H);
+        L.exif = (exifW > 0.f) ? RectF(L.W - exifW, 0, L.W, L.H) : RectF(0, 0, 0, 0);
         return L;
     }
 
@@ -853,19 +856,22 @@ LayoutRects App::ComputeLayout() const {
 
     const float bodyTop = titleH;
     const float bodyBot = std::max(bodyTop, L.H - statusH);
+    const float gridRight = std::max(200.f, L.W - exifW);
 
     if (settings_.showTree && L.W > 540.f) {
         const float tw = std::clamp(static_cast<float>(settings_.treeWidth), 160.f, std::max(180.f, L.W * 0.45f));
         L.tree = RectF(0, bodyTop, tw, bodyBot);
         L.splitter = RectF(tw, bodyTop, tw + splitW, bodyBot);
         L.toolbar = RectF(tw + splitW, bodyTop, L.W, bodyTop + toolbarH);
-        L.grid = RectF(tw + splitW, bodyTop + toolbarH, L.W, bodyBot);
+        L.grid = RectF(tw + splitW, bodyTop + toolbarH, std::max(tw + splitW + 120.f, gridRight), bodyBot);
     } else {
         L.tree = RectF(0, 0, 0, 0);
         L.splitter = RectF(0, 0, 0, 0);
         L.toolbar = RectF(0, bodyTop, L.W, bodyTop + toolbarH);
-        L.grid = RectF(0, bodyTop + toolbarH, L.W, bodyBot);
+        L.grid = RectF(0, bodyTop + toolbarH, gridRight, bodyBot);
     }
+    L.exif = (exifW > 0.f && L.grid.right < L.W) ? RectF(L.grid.right, bodyTop + toolbarH, L.W, bodyBot)
+                                                 : RectF(0, 0, 0, 0);
     return L;
 }
 
@@ -2156,10 +2162,12 @@ void App::HandleHotClick(int id) {
     case H_V_ACTUAL:
         if (viewerImg_ && viewerImg_->width > 0) {
             const LayoutRects L = ComputeLayout();
+            const float stW = std::max(1.f, L.stage.right - L.stage.left);
+            const float stH = std::max(1.f, L.stage.bottom - L.stage.top);
             const bool swap = (viewRotDeg_ == 90 || viewRotDeg_ == 270);
             const float iw = static_cast<float>(swap ? viewerImg_->height : viewerImg_->width);
             const float ih = static_cast<float>(swap ? viewerImg_->width : viewerImg_->height);
-            const float fit = std::min(L.W / iw, L.H / ih);
+            const float fit = std::min(stW / iw, stH / ih);
             zoom_ = std::clamp(1.f / std::max(0.01f, fit), 0.1f, 16.f);
             customZoom_ = true;
             panX_ = panY_ = 0.f;

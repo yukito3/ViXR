@@ -148,6 +148,7 @@ struct LayoutRects {
     D2D1_RECT_F splitter{};
     D2D1_RECT_F toolbar{};
     D2D1_RECT_F grid{};
+    D2D1_RECT_F exif{};
     D2D1_RECT_F status{};
     D2D1_RECT_F stage{}; // Viewer full area
 };

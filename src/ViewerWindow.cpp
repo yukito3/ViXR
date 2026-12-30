@@ -1216,6 +1216,12 @@ float ViewerWindow::DrawChip(float x, float y, const wchar_t* icon, D2D1_COLOR_F
     return alignRight ? (left - 6.f) : (rc.right + 6.f);
 }
 
+float ViewerWindow::ComputeStageWidth(float W) const {
+    if (!exifOpen_ || W <= 520.f) return W;
+    const float exifW = std::min(316.f, std::max(236.f, W * 0.28f));
+    return std::max(200.f, W - exifW);
+}
+
 void ViewerWindow::Paint() {
     if (closed_ || !hwnd_) return;
     if (!dc_ || !swapChain_) {
@@ -1226,16 +1232,19 @@ void ViewerWindow::Paint() {
     GetClientRect(hwnd_, &rc);
     const float W = static_cast<float>(rc.right - rc.left) * 96.f / dpi_;
     const float H = static_cast<float>(rc.bottom - rc.top) * 96.f / dpi_;
+    const float stageW = ComputeStageWidth(W);
 
     dc_->BeginDraw();
     dc_->SetTransform(Matrix3x2F::Identity());
     dc_->Clear(C(Theme::kStageBg));
     hots_.clear();
 
-    DrawImage(W, H);
-    DrawOsd(W, H);
-    DrawExifPanel(W, H);
-    DrawToast(W, H);
+    dc_->PushAxisAlignedClip(RectF(0, 0, stageW, H), D2D1_ANTIALIAS_MODE_ALIASED);
+    DrawImage(stageW, H);
+    dc_->PopAxisAlignedClip();
+    DrawOsd(stageW, H);
+    DrawExifPanel(W, H, stageW);
+    DrawToast(stageW, H);
 
     HRESULT hr = dc_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -1423,39 +1432,37 @@ void ViewerWindow::DrawOsd(float W, float H) {
     }
 }
 
-void ViewerWindow::DrawExifPanel(float W, float H) {
-    if (!exifOpen_) {
+void ViewerWindow::DrawExifPanel(float W, float H, float stageW) {
+    if (!exifOpen_ || W - stageW < 100.f) {
         exifPanelRc_ = RectF(0, 0, 0, 0);
         return;
     }
     RefreshExifIfNeeded();
 
-    const float pw = std::min(324.f, std::max(240.f, W - 28.f));
-    const float top = 54.f;
-    const float bot = std::max(top + 120.f, H - 68.f);
-    const D2D1_RECT_F panel = RectF(W - pw - 14.f, top, W - 14.f, bot);
+    const D2D1_RECT_F panel = RectF(stageW, 0.f, W, H);
     exifPanelRc_ = panel;
 
-    dc_->FillRoundedRectangle(RoundedRect(panel, 13.f, 13.f), B(C(0x11141E, 0.93f)));
-    dc_->DrawRoundedRectangle(RoundedRect(Inflate(panel, -0.5f), 13.f, 13.f), B(C(0xFFFFFF, 0.13f)), 1.f);
+    dc_->FillRectangle(panel, B(C(Theme::kPanel)));
+    dc_->DrawLine(Point2F(panel.left + 0.5f, panel.top), Point2F(panel.left + 0.5f, panel.bottom),
+                  B(C(0xFFFFFF, 0.09f)));
     AddHot(panel, VH_EXIF_PANEL);
 
     // ヘッダー
-    const float hdrH = 40.f;
+    const float hdrH = 44.f;
     const D2D1_RECT_F hdr = RectF(panel.left, panel.top, panel.right, panel.top + hdrH);
     dc_->DrawLine(Point2F(hdr.left + 12.f, hdr.bottom), Point2F(hdr.right - 12.f, hdr.bottom), B(C(0xFFFFFF, 0.08f)));
     Ico(IC_INFO, RectF(hdr.left + 10.f, hdr.top, hdr.left + 32.f, hdr.bottom), res_.fIconS, C(Theme::kAccent2));
     Txt(L"EXIF / 詳細情報", RectF(hdr.left + 34.f, hdr.top, hdr.right - 96.f, hdr.bottom), res_.fBodyB, C(Theme::kText));
 
     // コピーボタン
-    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 8.f, hdr.right - 40.f, hdr.bottom - 8.f);
+    const D2D1_RECT_F copyRc = RectF(hdr.right - 88.f, hdr.top + 10.f, hdr.right - 40.f, hdr.bottom - 10.f);
     const float hvCopy = Hov(VH_EXIF_COPY);
     dc_->FillRoundedRectangle(RoundedRect(copyRc, 6.f, 6.f), B(C(0xFFFFFF, 0.08f + 0.10f * hvCopy)));
     Txt(L"コピー", copyRc, res_.fTiny, C(Theme::kAccent2), DWRITE_TEXT_ALIGNMENT_CENTER);
     AddHot(copyRc, VH_EXIF_COPY);
 
     // 閉じるボタン
-    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 8.f, hdr.right - 10.f, hdr.bottom - 8.f);
+    const D2D1_RECT_F clsRc = RectF(hdr.right - 34.f, hdr.top + 10.f, hdr.right - 10.f, hdr.bottom - 10.f);
     const float hvCls = Hov(VH_EXIF_CLOSE);
     if (hvCls > 0.f) dc_->FillRoundedRectangle(RoundedRect(clsRc, 6.f, 6.f), B(C(0xFFFFFF, 0.10f * hvCls)));
     Ico(IC_CLOSE, clsRc, res_.fIconS, C(Theme::kText2));
@@ -1801,7 +1808,7 @@ void ViewerWindow::OnKeyDown(WPARAM vk, LPARAM lParam) {
         if (viewerImg_ && viewerImg_->width > 0) {
             RECT rc{};
             GetClientRect(hwnd_, &rc);
-            const float W = static_cast<float>(rc.right - rc.left) * 96.f / dpi_;
+            const float W = ComputeStageWidth(static_cast<float>(rc.right - rc.left) * 96.f / dpi_);
             const float H = static_cast<float>(rc.bottom - rc.top) * 96.f / dpi_;
             const bool swap = (rotDeg_ == 90 || rotDeg_ == 270);
             const float iw = static_cast<float>(swap ? viewerImg_->height : viewerImg_->width);

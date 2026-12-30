@@ -137,10 +137,11 @@ private:
     void ShowContextMenu(POINT screenPt);
 
     // 描画
+    float ComputeStageWidth(float W) const;
     void Paint();
     void DrawImage(float W, float H);
     void DrawOsd(float W, float H);
-    void DrawExifPanel(float W, float H);
+    void DrawExifPanel(float W, float H, float stageW);
     void DrawToast(float W, float H);
     void DrawCheckerboard(const D2D1_RECT_F& rc, float cellSize = 12.f);
     void DrawSpinner(float cx, float cy, float r, D2D1_COLOR_F col);
