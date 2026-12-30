@@ -120,9 +120,11 @@ bool ViewerWindow::Create(int winIndex,
                           std::vector<int> visibleIndices,
                           int startVisIdx,
                           bool startSlideshow,
-                          int cascadeIndex) {
+                          int cascadeIndex,
+                          bool startCatalogSync) {
     winIndex_ = winIndex;
     topMost_ = res_.settings->viewerTopMost;
+    catalogSync_ = startCatalogSync;
 
     RECT wa{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
@@ -571,8 +573,8 @@ void ViewerWindow::ShowIndex(int visIdx, int travelDir, bool isRapidRepeat) {
     UpdateTitle();
 
     const ImageEntry& curE = allEntries_[visibleIndices_[curIdx_]];
-    if (res_.onSelectionChanged) {
-        res_.onSelectionChanged(folder_, curE.path);
+    if (catalogSync_) {
+        PushCatalogSync(false);
     }
 
     const bool rapid = isRapidRepeat || (now_ - lastFlipAt_ < 0.11);
@@ -963,14 +965,30 @@ void ViewerWindow::RevealCurrentInExplorer() {
     }
 }
 
-void ViewerWindow::SyncCatalogToCurrent() {
+void ViewerWindow::PushCatalogSync(bool bringCatalogUp) {
     if (!res_.onSyncCatalog || folder_.empty()) return;
     std::wstring filePath;
     if (curIdx_ >= 0 && curIdx_ < static_cast<int>(visibleIndices_.size())) {
         filePath = allEntries_[visibleIndices_[curIdx_]].path;
     }
-    res_.onSyncCatalog(folder_, filePath, hwnd_);
-    Toast(L"カタログ表示を同期しました", 1);
+    res_.onSyncCatalog(folder_, filePath, hwnd_, bringCatalogUp);
+}
+
+void ViewerWindow::SetCatalogSync(bool enabled, bool silent) {
+    if (catalogSync_ == enabled) return;
+    catalogSync_ = enabled;
+    if (catalogSync_) {
+        if (res_.onCatalogSyncEnabled) res_.onCatalogSyncEnabled(this);
+        PushCatalogSync(!silent);
+        if (!silent) Toast(L"カタログ同期 ON（このウィンドウに連動）", 1);
+    } else {
+        if (!silent) Toast(L"カタログ同期を解除しました", 0);
+    }
+    needsRepaint_ = true;
+}
+
+void ViewerWindow::ToggleCatalogSync() {
+    SetCatalogSync(!catalogSync_, false);
 }
 
 void ViewerWindow::RefreshExifIfNeeded() {
@@ -1025,7 +1043,8 @@ void ViewerWindow::ShowContextMenu(POINT screenPt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, CMD_PLAY, slideshowPlaying_ ? L"スライドショーを一時停止\tSpace" : L"スライドショー再生\tSpace");
     AppendMenuW(m, MF_STRING, CMD_NEW_WIN, L"別のスライドショーウィンドウをもう1つ開く\tCtrl+N");
-    AppendMenuW(m, MF_STRING, CMD_SYNC_CATALOG, L"カタログ表示を同期\tS");
+    AppendMenuW(m, MF_STRING | (catalogSync_ ? MF_CHECKED : 0), CMD_SYNC_CATALOG,
+                catalogSync_ ? L"カタログ同期を解除\tS" : L"カタログ表示を同期\tS");
     AppendMenuW(m, MF_STRING | (exifOpen_ ? MF_CHECKED : 0), CMD_EXIF, L"EXIF / 詳細情報\tE");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (topMost_ ? MF_CHECKED : 0), CMD_PIN, L"常に手前に表示\tP");
@@ -1045,7 +1064,7 @@ void ViewerWindow::ShowContextMenu(POINT screenPt) {
     switch (cmd) {
     case CMD_PLAY:         ToggleSlideshow(); break;
     case CMD_NEW_WIN:      if (res_.onSpawnNewWindow) res_.onSpawnNewWindow(folder_, std::max(0, curIdx_), false); break;
-    case CMD_SYNC_CATALOG: SyncCatalogToCurrent(); break;
+    case CMD_SYNC_CATALOG: ToggleCatalogSync(); break;
     case CMD_EXIF:
         exifOpen_ = !exifOpen_;
         exifScroll_ = 0.f;
@@ -1151,7 +1170,8 @@ void ViewerWindow::DrawCheckerboard(const D2D1_RECT_F& rc, float cellSize) {
 }
 
 float ViewerWindow::DrawChip(float x, float y, const wchar_t* icon, D2D1_COLOR_F iconCol,
-                             const std::wstring& bold, const std::wstring& text, int hotId, bool alignRight) {
+                             const std::wstring& bold, const std::wstring& text, int hotId, bool alignRight,
+                             bool accentBg) {
     const float h = 30.f, pad = 11.f;
     const bool lead = (icon != nullptr);
     const float bw = TextW(bold, res_.fSmallB);
@@ -1163,8 +1183,16 @@ float ViewerWindow::DrawChip(float x, float y, const wchar_t* icon, D2D1_COLOR_F
     const float hv = hotId ? Hov(hotId) : 0.f;
     const float a = osdAlpha_;
 
-    dc_->FillRoundedRectangle(RoundedRect(rc, h / 2.f, h / 2.f), B(C(0x0A0C12, (0.76f + 0.14f * hv) * a)));
-    dc_->DrawRoundedRectangle(RoundedRect(Inflate(rc, -0.5f), h / 2.f, h / 2.f), B(C(0xFFFFFF, (0.11f + 0.12f * hv) * a)), 1.f);
+    if (accentBg) {
+        dc_->FillRoundedRectangle(RoundedRect(rc, h / 2.f, h / 2.f), B(C(0x0A0C12, 0.82f * a)));
+        FillAccent(RoundedRect(rc, h / 2.f, h / 2.f), (0.30f + 0.14f * hv) * a);
+        dc_->DrawRoundedRectangle(RoundedRect(Inflate(rc, -0.5f), h / 2.f, h / 2.f),
+                                  B(C(Theme::kAccent2, (0.55f + 0.25f * hv) * a)), 1.2f);
+    } else {
+        dc_->FillRoundedRectangle(RoundedRect(rc, h / 2.f, h / 2.f), B(C(0x0A0C12, (0.76f + 0.14f * hv) * a)));
+        dc_->DrawRoundedRectangle(RoundedRect(Inflate(rc, -0.5f), h / 2.f, h / 2.f),
+                                  B(C(0xFFFFFF, (0.11f + 0.12f * hv) * a)), 1.f);
+    }
 
     if (iconOnly) {
         D2D1_COLOR_F ic = iconCol; ic.a *= a;
@@ -1321,7 +1349,9 @@ void ViewerWindow::DrawOsd(float W, float H) {
     lx = DrawChip(lx, topY, IC_SKIP_BACK, C(Theme::kText2), L"", L"", VH_FOLDER_PREV, false);
     lx = DrawChip(lx, topY, IC_FOLDER, C(Theme::kText2), FileNamePart(folder_), L"", VH_NONE, false);
     lx = DrawChip(lx, topY, IC_SKIP_FWD, C(Theme::kText2), L"", L"", VH_FOLDER_NEXT, false);
-    lx = DrawChip(lx, topY, IC_SYNC, C(Theme::kAccent2), (W >= 780.f) ? L"カタログ同期" : L"", L"", VH_SYNC_CATALOG, false);
+    lx = DrawChip(lx, topY, IC_SYNC, C(catalogSync_ ? Theme::kAccent2 : Theme::kText2),
+                  (W >= 780.f) ? (catalogSync_ ? L"同期中 (解除)" : L"カタログ同期") : L"",
+                  L"", VH_SYNC_CATALOG, false, catalogSync_);
 
     float rx = W - 14.f;
     rx = DrawChip(rx, topY, IC_CLOSE, C(Theme::kText2), L"", L"", VH_CLOSE, true);
@@ -1556,7 +1586,7 @@ void ViewerWindow::HandleHotClick(int id) {
     case VH_FULLSCREEN:  ToggleFullscreen(); return;
     case VH_PIN:          ToggleTopMost(); return;
     case VH_NEW_WIN:      if (res_.onSpawnNewWindow) res_.onSpawnNewWindow(folder_, std::max(0, curIdx_), false); return;
-    case VH_SYNC_CATALOG: SyncCatalogToCurrent(); return;
+    case VH_SYNC_CATALOG: ToggleCatalogSync(); return;
     case VH_EXIF:
         exifOpen_ = !exifOpen_;
         exifScroll_ = 0.f;
@@ -1765,7 +1795,7 @@ void ViewerWindow::OnKeyDown(WPARAM vk, LPARAM lParam) {
     case 'H':       flipH_ = !flipH_; needsRepaint_ = true; break;
     case 'B':       res_.settings->checkerboardBg = !res_.settings->checkerboardBg; res_.settings->Save(); needsRepaint_ = true; break;
     case 'P':       ToggleTopMost(); break;
-    case 'S':       if (!ctrl && !alt) SyncCatalogToCurrent(); break;
+    case 'S':       if (!ctrl && !alt) ToggleCatalogSync(); break;
     case '0':       zoom_ = 1.f; customZoom_ = false; panX_ = panY_ = 0.f; needsRepaint_ = true; break;
     case '1':
         if (viewerImg_ && viewerImg_->width > 0) {

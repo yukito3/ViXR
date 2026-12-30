@@ -33,8 +33,8 @@ struct ViewerSharedResources {
     TempThumbCache*            thumbCache = nullptr;
 
     // 親アプリへのコールバック
-    std::function<void(const std::wstring& folder, const std::wstring& filePath)> onSelectionChanged;
-    std::function<void(const std::wstring& folder, const std::wstring& filePath, HWND fromViewer)> onSyncCatalog;
+    std::function<void(const std::wstring& folder, const std::wstring& filePath, HWND fromViewer, bool bringUp)> onSyncCatalog;
+    std::function<void(class ViewerWindow*)>                                      onCatalogSyncEnabled;
     std::function<void()>                                                         onOpenSettings;
     std::function<void(const std::wstring& folder, int visIdx, bool startSlide)>  onSpawnNewWindow;
     std::function<void(bool rapidActive)>                                         onRapidActivity;
@@ -59,7 +59,8 @@ public:
                 std::vector<int> visibleIndices,
                 int startVisIdx,
                 bool startSlideshow,
-                int cascadeIndex);
+                int cascadeIndex,
+                bool startCatalogSync = false);
 
     // 既存ウィンドウの画像リストや表示インデックスを外部（カタログ）から更新
     void SetImageList(const std::wstring& folder,
@@ -90,8 +91,10 @@ public:
     HWND                hwnd() const { return hwnd_; }
     const std::wstring& folder() const { return folder_; }
     bool                isPlaying() const { return slideshowPlaying_; }
+    bool                isCatalogSynced() const { return catalogSync_; }
     bool                isClosed() const { return closed_; }
     int                 winIndex() const { return winIndex_; }
+    void                SetCatalogSync(bool enabled, bool silent = false);
 
 private:
     friend LRESULT CALLBACK MultiViewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -127,7 +130,8 @@ private:
     void CopyCurrentImage();
     void CopyCurrentPath();
     void RevealCurrentInExplorer();
-    void SyncCatalogToCurrent();
+    void ToggleCatalogSync();
+    void PushCatalogSync(bool bringCatalogUp);
     void RefreshExifIfNeeded();
     void CopyExifSummary();
     void ShowContextMenu(POINT screenPt);
@@ -147,7 +151,8 @@ private:
     void Ico(const wchar_t* glyph, const D2D1_RECT_F& rc, IDWriteTextFormat* f, D2D1_COLOR_F col);
     float TextW(const std::wstring& s, IDWriteTextFormat* f);
     float DrawChip(float x, float y, const wchar_t* icon, D2D1_COLOR_F iconCol,
-                   const std::wstring& bold, const std::wstring& text, int hotId, bool alignRight);
+                   const std::wstring& bold, const std::wstring& text, int hotId, bool alignRight,
+                   bool accentBg = false);
     void AddHot(const D2D1_RECT_F& rc, int id);
     float Hov(int id) const;
     int HitTestHot(float x, float y) const;
@@ -172,6 +177,7 @@ private:
     bool                  closed_ = false;
     bool                  fullscreen_ = false;
     bool                  topMost_ = false;
+    bool                  catalogSync_ = false;
     WINDOWPLACEMENT       preFsPlacement_{sizeof(WINDOWPLACEMENT)};
     DWORD                 preFsStyle_ = 0;
 

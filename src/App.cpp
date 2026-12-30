@@ -455,7 +455,8 @@ void App::Shutdown() {
     hwnd_ = nullptr;
 }
 
-ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, bool startSlideshow) {
+ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, bool startSlideshow,
+                                     bool autoCatalogSync) {
     PruneClosedViewers();
     constexpr size_t kMaxViewerWindows = 12;
     if (viewers_.size() >= kMaxViewerWindows) {
@@ -481,19 +482,14 @@ ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, boo
     res.settings = &settings_;
     res.thumbCache = &thumbCache_;
 
-    res.onSelectionChanged = [this](const std::wstring& vFolder, const std::wstring& filePath) {
-        if (ToLowerW(NormalizeDirPath(vFolder)) != ToLowerW(NormalizeDirPath(currentFolder_))) return;
-        const std::wstring want = ToLowerW(NormalizeDirPath(filePath));
-        for (int vi = 0; vi < static_cast<int>(visibleIndices_.size()); ++vi) {
-            if (ToLowerW(NormalizeDirPath(allEntries_[visibleIndices_[vi]].path)) == want) {
-                selectedVisIdx_ = vi;
-                EnsureGridItemVisible(vi);
-                needsRepaint_ = true;
-                break;
+    res.onCatalogSyncEnabled = [this](ViewerWindow* sender) {
+        for (auto& v : viewers_) {
+            if (v && v.get() != sender && !v->isClosed() && v->isCatalogSynced()) {
+                v->SetCatalogSync(false, true);
             }
         }
     };
-    res.onSyncCatalog = [this](const std::wstring& vFolder, const std::wstring& filePath, HWND fromViewer) {
+    res.onSyncCatalog = [this](const std::wstring& vFolder, const std::wstring& filePath, HWND fromViewer, bool bringUp) {
         if (vFolder.empty()) return;
         if (mode_ == ViewMode::Viewer) ExitViewer();
         const std::wstring normV = NormalizeDirPath(vFolder);
@@ -515,14 +511,14 @@ ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, boo
         } else {
             OpenFolder(normV, true, filePath, false);
         }
-        if (hwnd_) {
+        if (bringUp && hwnd_) {
             if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
             const bool viewerTop = fromViewer && IsWindow(fromViewer) &&
                                    ((GetWindowLongPtrW(fromViewer, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
             HWND insertAfter = (!viewerTop && fromViewer && IsWindow(fromViewer)) ? fromViewer : HWND_TOP;
             SetWindowPos(hwnd_, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            Toast(L"ビューアの表示に同期しました", 1);
         }
-        Toast(L"ビューアの表示に同期しました", 1);
     };
     res.onOpenSettings = [this]() {
         settingsOpen_ = true;
@@ -533,7 +529,7 @@ ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, boo
         needsRepaint_ = true;
     };
     res.onSpawnNewWindow = [this](const std::wstring& vFolder, int idx, bool slide) {
-        SpawnViewerWindow(vFolder, idx, slide);
+        SpawnViewerWindow(vFolder, idx, slide, false);
     };
     res.onRapidActivity = [this](bool rapidActive) {
         if (mode_ == ViewMode::Catalog) thumbEngine_.SetPaused(rapidActive);
@@ -547,10 +543,16 @@ ViewerWindow* App::SpawnViewerWindow(const std::wstring& folder, int visIdx, boo
     const int winNo = nextViewerIndex_++;
 
     const bool sameAsCatalog = (ToLowerW(NormalizeDirPath(folder)) == ToLowerW(NormalizeDirPath(currentFolder_)));
+    bool anySynced = false;
+    for (const auto& v : viewers_) {
+        if (v && !v->isClosed() && v->isCatalogSynced()) { anySynced = true; break; }
+    }
+    const bool startSync = autoCatalogSync && !startSlideshow && sameAsCatalog && !anySynced;
+
     std::vector<ImageEntry> entriesCopy = sameAsCatalog ? allEntries_ : std::vector<ImageEntry>{};
     std::vector<int> visCopy = sameAsCatalog ? visibleIndices_ : std::vector<int>{};
 
-    if (!vw->Create(winNo, folder, std::move(entriesCopy), std::move(visCopy), visIdx, startSlideshow, cascadeIdx)) {
+    if (!vw->Create(winNo, folder, std::move(entriesCopy), std::move(visCopy), visIdx, startSlideshow, cascadeIdx, startSync)) {
         return nullptr;
     }
     ViewerWindow* raw = vw.get();
@@ -563,7 +565,8 @@ ViewerWindow* App::FindIdleLinkedViewer(const std::wstring& folder) {
     const std::wstring target = ToLowerW(NormalizeDirPath(folder));
     for (int i = static_cast<int>(viewers_.size()) - 1; i >= 0; --i) {
         auto& v = viewers_[i];
-        if (v && !v->isClosed() && !v->isPlaying() && ToLowerW(NormalizeDirPath(v->folder())) == target) {
+        if (v && !v->isClosed() && !v->isPlaying() && v->isCatalogSynced() &&
+            ToLowerW(NormalizeDirPath(v->folder())) == target) {
             return v.get();
         }
     }
@@ -1384,7 +1387,7 @@ void App::EnterViewer(int visIdx, bool forceNewWindow, bool startSlideshow) {
                 return;
             }
         }
-        SpawnViewerWindow(currentFolder_, visIdx, startSlideshow);
+        SpawnViewerWindow(currentFolder_, visIdx, startSlideshow, !forceNewWindow && !startSlideshow);
         return;
     }
 

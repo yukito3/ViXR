@@ -188,7 +188,8 @@ private:
     void UpdateDwmAttributes();
 
     // 複数独立ビューア／スライドショーウィンドウ管理
-    ViewerWindow* SpawnViewerWindow(const std::wstring& folder, int visIdx, bool startSlideshow);
+    ViewerWindow* SpawnViewerWindow(const std::wstring& folder, int visIdx, bool startSlideshow,
+                                    bool autoCatalogSync = false);
     ViewerWindow* FindIdleLinkedViewer(const std::wstring& folder);
     void          PruneClosedViewers();
     void          NotifyViewersSettingsChanged();
