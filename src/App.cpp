@@ -317,6 +317,7 @@ bool App::Init(HINSTANCE hi, const LaunchArgs& args) {
     preloadEngine_.Start(hwnd_, 384ULL * 1024ULL * 1024ULL);
 
     now_ = lastTick_ = lastOsdActivity_ = NowSec();
+    EnsureThumbnailHandlerIfAssociated();
     RebuildTreeRoot();
 
     // 初期フォルダ / ファイルの決定
@@ -2010,6 +2011,164 @@ void App::Toast(const std::wstring& msg, int kind) {
     needsRepaint_ = true;
 }
 
+namespace {
+
+constexpr const wchar_t* kThumbProviderIid   = L"{e357fccd-a995-4576-b01f-234630154e96}";
+constexpr const wchar_t* kPhotoThumbClsid    = L"{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}";
+
+std::wstring GetCurrentExePath() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return L"";
+        if (n < buf.size() - 1) {
+            buf.resize(n);
+            return buf;
+        }
+        buf.resize(buf.size() * 2);
+    }
+}
+
+bool RegSetStr(HKEY root, const std::wstring& subKey, const wchar_t* valueName, const std::wstring& data) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(root, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const DWORD bytes = static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t));
+    const LSTATUS st = RegSetValueExW(hKey, valueName, 0, REG_SZ,
+                                      reinterpret_cast<const BYTE*>(data.c_str()), bytes);
+    RegCloseKey(hKey);
+    return st == ERROR_SUCCESS;
+}
+
+bool RegSetDword(HKEY root, const std::wstring& subKey, const wchar_t* valueName, DWORD val) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(root, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const LSTATUS st = RegSetValueExW(hKey, valueName, 0, REG_DWORD,
+                                      reinterpret_cast<const BYTE*>(&val), sizeof(val));
+    RegCloseKey(hKey);
+    return st == ERROR_SUCCESS;
+}
+
+bool RegKeyExists(HKEY root, const std::wstring& subKey) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) return false;
+    RegCloseKey(hKey);
+    return true;
+}
+
+static constexpr const wchar_t* kRasterExts[] = {
+    L".jpg", L".jpeg", L".jpe", L".jfif",
+    L".png", L".webp", L".avif", L".gif",
+    L".bmp", L".ico",  L".tif",  L".tiff",
+    L".heic", L".heif", L".jxr",
+};
+
+} // namespace
+
+void App::EnsureThumbnailHandlerIfAssociated() {
+    // ユーザーがすでに「プログラムから開く → ViXR.exe」等で関連付け済みの場合のみ、
+    // エクスプローラーのサムネイルが消えないよう Windows 標準 PhotoThumbnailProvider を自動補完する
+    const std::wstring appKey = L"Software\\Classes\\Applications\\ViXR.exe";
+    const std::wstring progKey = L"Software\\Classes\\ViXR.Image";
+    const bool hasApp = RegKeyExists(HKEY_CURRENT_USER, appKey);
+    const bool hasProg = RegKeyExists(HKEY_CURRENT_USER, progKey);
+    if (!hasApp && !hasProg) return;
+
+    bool changed = false;
+    const std::wstring thumbSub = std::wstring(L"\\ShellEx\\") + kThumbProviderIid;
+    if (hasApp && !RegKeyExists(HKEY_CURRENT_USER, appKey + thumbSub)) {
+        if (RegSetStr(HKEY_CURRENT_USER, appKey + thumbSub, nullptr, kPhotoThumbClsid)) changed = true;
+        RegSetStr(HKEY_CURRENT_USER, appKey, L"FriendlyAppName", L"ViXR");
+    }
+    if (hasProg && !RegKeyExists(HKEY_CURRENT_USER, progKey + thumbSub)) {
+        if (RegSetStr(HKEY_CURRENT_USER, progKey + thumbSub, nullptr, kPhotoThumbClsid)) changed = true;
+        RegSetDword(HKEY_CURRENT_USER, progKey, L"ImageOptionFlags", 1);
+    }
+    if (changed) {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
+}
+
+bool App::RegisterShellAssociation(bool openDefaultApps) {
+    const std::wstring exe = GetCurrentExePath();
+    if (exe.empty()) return false;
+    const std::wstring cmd = L"\"" + exe + L"\" \"%1\"";
+    const std::wstring icon = L"\"" + exe + L"\",0";
+    const std::wstring thumbSub = std::wstring(L"\\ShellEx\\") + kThumbProviderIid;
+
+    // 1. 正式 ProgId: ViXR.Image（ラスター画像用・Windows標準サムネイルプロバイダ明示）
+    const std::wstring progImg = L"Software\\Classes\\ViXR.Image";
+    bool ok = RegSetStr(HKEY_CURRENT_USER, progImg, nullptr, L"ViXR Image");
+    RegSetDword(HKEY_CURRENT_USER, progImg, L"ImageOptionFlags", 1);
+    RegSetStr(HKEY_CURRENT_USER, progImg, L"PerceivedType", L"image");
+    RegSetStr(HKEY_CURRENT_USER, progImg + L"\\DefaultIcon", nullptr, icon);
+    RegSetStr(HKEY_CURRENT_USER, progImg + thumbSub, nullptr, kPhotoThumbClsid);
+    RegSetStr(HKEY_CURRENT_USER, progImg + L"\\shell\\open\\command", nullptr, cmd);
+
+    // 2. 正式 ProgId: ViXR.Svg（SVG は既存の SVG サムネイル拡張を邪魔しないよう PhotoThumbnailProvider を上書きしない）
+    const std::wstring progSvg = L"Software\\Classes\\ViXR.Svg";
+    RegSetStr(HKEY_CURRENT_USER, progSvg, nullptr, L"ViXR SVG Image");
+    RegSetStr(HKEY_CURRENT_USER, progSvg + L"\\DefaultIcon", nullptr, icon);
+    RegSetStr(HKEY_CURRENT_USER, progSvg + L"\\shell\\open\\command", nullptr, cmd);
+
+    // 3. Applications\ViXR.exe（「プログラムから開く」直指定でもサムネイルが維持されるよう補完）
+    const std::wstring appKey = L"Software\\Classes\\Applications\\ViXR.exe";
+    RegSetStr(HKEY_CURRENT_USER, appKey, L"FriendlyAppName", L"ViXR");
+    RegSetDword(HKEY_CURRENT_USER, appKey, L"ImageOptionFlags", 1);
+    RegSetStr(HKEY_CURRENT_USER, appKey, L"PerceivedType", L"image");
+    RegSetStr(HKEY_CURRENT_USER, appKey + L"\\DefaultIcon", nullptr, icon);
+    RegSetStr(HKEY_CURRENT_USER, appKey + thumbSub, nullptr, kPhotoThumbClsid);
+    RegSetStr(HKEY_CURRENT_USER, appKey + L"\\shell\\open\\command", nullptr, cmd);
+
+    // 4. Windows「既定のアプリ」登録 (HKCU のみ・管理者権限不要)
+    const std::wstring capKey = L"Software\\ViXR\\Capabilities";
+    RegSetStr(HKEY_CURRENT_USER, capKey, L"ApplicationName", L"ViXR");
+    RegSetStr(HKEY_CURRENT_USER, capKey, L"ApplicationDescription", L"ViXR - 高速カタログ＋スライドショー画像ビューア");
+    for (const wchar_t* ext : kRasterExts) {
+        RegSetStr(HKEY_CURRENT_USER, capKey + L"\\FileAssociations", ext, L"ViXR.Image");
+        RegSetStr(HKEY_CURRENT_USER, appKey + L"\\SupportedTypes", ext, L"");
+        RegSetStr(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\") + ext + L"\\OpenWithProgids", L"ViXR.Image", L"");
+    }
+    RegSetStr(HKEY_CURRENT_USER, capKey + L"\\FileAssociations", L".svg", L"ViXR.Svg");
+    RegSetStr(HKEY_CURRENT_USER, appKey + L"\\SupportedTypes", L".svg", L"");
+    RegSetStr(HKEY_CURRENT_USER, L"Software\\Classes\\.svg\\OpenWithProgids", L"ViXR.Svg", L"");
+
+    RegSetStr(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"ViXR", capKey);
+
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    if (openDefaultApps) {
+        ShellExecuteW(hwnd_, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    return ok;
+}
+
+void App::UnregisterShellAssociation() {
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\ViXR.Image");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\ViXR.Svg");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\ViXR.exe");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\ViXR");
+
+    HKEY hReg = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, KEY_SET_VALUE, &hReg) == ERROR_SUCCESS) {
+        RegDeleteValueW(hReg, L"ViXR");
+        RegCloseKey(hReg);
+    }
+    auto delProg = [](const wchar_t* ext, const wchar_t* progId) {
+        HKEY hk = nullptr;
+        std::wstring k = std::wstring(L"Software\\Classes\\") + ext + L"\\OpenWithProgids";
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, k.c_str(), 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+            RegDeleteValueW(hk, progId);
+            RegCloseKey(hk);
+        }
+    };
+    for (const wchar_t* ext : kRasterExts) delProg(ext, L"ViXR.Image");
+    delProg(L".svg", L"ViXR.Svg");
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
 void App::RefreshExifIfNeeded() {
     const int vis = (mode_ == ViewMode::Viewer) ? viewerVisIdx_ : selectedVisIdx_;
     if (vis < 0 || vis >= static_cast<int>(visibleIndices_.size())) {
@@ -2233,6 +2392,19 @@ void App::HandleHotClick(int id) {
         ClearGpuCaches();
         preloadEngine_.Clear();
         Toast(L"一時キャッシュをすべてクリアしました", 1);
+        needsRepaint_ = true;
+        return;
+    case H_S_REG_ASSOC:
+        if (RegisterShellAssociation(true)) {
+            Toast(L"標準アプリ登録＆サムネイル設定を適用しました（既定のアプリから ViXR を選択してください）", 1);
+        } else {
+            Toast(L"レジストリ登録に失敗しました", 2);
+        }
+        needsRepaint_ = true;
+        return;
+    case H_S_UNREG_ASSOC:
+        UnregisterShellAssociation();
+        Toast(L"Windows 標準アプリ登録を解除しました", 0);
         needsRepaint_ = true;
         return;
     }

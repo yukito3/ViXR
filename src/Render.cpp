@@ -1457,6 +1457,30 @@ void App::DrawSettingsDrawer(const LayoutRects& L) {
         curDc_->DrawRoundedRectangle(RoundedRect(Inflate(clrRc, -0.5f), 8.f, 8.f), B(C(0xFFFFFF, 0.12f)), 1.f);
         Txt(L"一時キャッシュをクリア", clrRc, fSmallB_.Get(), C(Theme::kText), DWRITE_TEXT_ALIGNMENT_CENTER);
         AddHot(clrRc, H_S_CLEAR_CACHE);
+        y += 48.f;
+    }
+
+    // --- 5. Windows 標準アプリ連携（エクスプローラーのサムネイル維持） ---
+    header(L"Windows 標準アプリ連携");
+    {
+        Txt(L"標準アプリ設定時もサムネイルを維持して既定アプリへ登録します",
+            RectF(x0, y, x1, y + 20.f), fSmall_.Get(), C(Theme::kText3));
+        y += 26.f;
+
+        const float gap = 8.f;
+        const float unregW = 88.f;
+        const D2D1_RECT_F regRc = RectF(x0, y, x1 - unregW - gap, y + 34.f);
+        const float hvReg = Hov(H_S_REG_ASSOC);
+        FillAccent(RoundedRect(regRc, 8.f, 8.f), 0.84f + 0.16f * hvReg);
+        Txt(L"標準アプリ登録（既定アプリを開く）", regRc, fSmallB_.Get(), C(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHot(regRc, H_S_REG_ASSOC);
+
+        const D2D1_RECT_F unRc = RectF(x1 - unregW, y, x1, y + 34.f);
+        const float hvUn = Hov(H_S_UNREG_ASSOC);
+        curDc_->FillRoundedRectangle(RoundedRect(unRc, 8.f, 8.f), B(C(0xFFFFFF, 0.07f + 0.07f * hvUn)));
+        curDc_->DrawRoundedRectangle(RoundedRect(Inflate(unRc, -0.5f), 8.f, 8.f), B(C(0xFFFFFF, 0.12f)), 1.f);
+        Txt(L"登録解除", unRc, fSmallB_.Get(), C(Theme::kText2), DWRITE_TEXT_ALIGNMENT_CENTER);
+        AddHot(unRc, H_S_UNREG_ASSOC);
         y += 46.f;
     }
 

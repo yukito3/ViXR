@@ -133,6 +133,8 @@ enum HotId : int {
     H_S_MEM_512,
     H_S_MEM_1024,
     H_S_CLEAR_CACHE,
+    H_S_REG_ASSOC,
+    H_S_UNREG_ASSOC,
 
     // Dynamic ranges
     H_TREE_BASE      = 10000,
@@ -296,6 +298,9 @@ private:
     void OnTimerTick();
     void HandleHotClick(int id);
     void Toast(const std::wstring& msg, int kind = 0);
+    void EnsureThumbnailHandlerIfAssociated();
+    bool RegisterShellAssociation(bool openDefaultApps);
+    void UnregisterShellAssociation();
     bool SaveScreenshotBmp(const std::wstring& path);
     void SaveWindowPlacement();
 
