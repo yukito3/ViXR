@@ -18,7 +18,7 @@
 
 using Microsoft::WRL::ComPtr;
 
-// CameraKeyboard / USBSmartphone 準拠ダークテーマパレット
+// ダークテーマパレット
 namespace Theme {
 constexpr uint32_t kBg       = 0x0D0F15;
 constexpr uint32_t kBar      = 0x11131A;

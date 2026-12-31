@@ -8,3 +8,4 @@ dist/
 *.opendb
 *.VC.db
 test_images/
+tools/deploy.local.txt

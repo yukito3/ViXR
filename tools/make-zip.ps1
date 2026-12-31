@@ -1,12 +1,24 @@
-﻿# 配布用の最新版 ZIP を作成し、G:\マイドライブ\WindowsApp\ViXR.zip へ配置する
+﻿# 配布用の最新版 ZIP (dist\ViXR.zip) を作成する
+# 任意で -DeployDir または環境変数 VIXR_DEPLOY_DIR / tools\deploy.local.txt 指定先へもコピー可能
 #   powershell -ExecutionPolicy Bypass -File tools\make-zip.ps1
 #   powershell -ExecutionPolicy Bypass -File tools\make-zip.ps1 -Build
 param(
     [switch]$Build,
-    [string]$DeployDir = 'G:\マイドライブ\WindowsApp'
+    [string]$DeployDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+
+if (-not $DeployDir) {
+    if ($env:VIXR_DEPLOY_DIR) {
+        $DeployDir = $env:VIXR_DEPLOY_DIR
+    } else {
+        $localCfg = Join-Path $PSScriptRoot 'deploy.local.txt'
+        if (Test-Path $localCfg) {
+            $DeployDir = (Get-Content $localCfg -TotalCount 1 -Encoding UTF8).Trim()
+        }
+    }
+}
 
 if ($Build) {
     & (Join-Path $root 'build.ps1') -NoDeploy
@@ -37,10 +49,12 @@ Remove-Item $stage -Recurse -Force
 
 '{0}  ({1:N0} KB)' -f $localZip, ((Get-Item $localZip).Length / 1KB)
 
-if ($DeployDir -and (Test-Path $DeployDir)) {
-    $destZip = Join-Path $DeployDir 'ViXR.zip'
-    Copy-Item $localZip $destZip -Force
-    'Deployed -> {0}  ({1:N0} KB)' -f $destZip, ((Get-Item $destZip).Length / 1KB)
-} else {
-    Write-Warning "DeployDir が見つかりません: $DeployDir"
+if ($DeployDir) {
+    if (Test-Path $DeployDir) {
+        $destZip = Join-Path $DeployDir 'ViXR.zip'
+        Copy-Item $localZip $destZip -Force
+        'Deployed -> {0}  ({1:N0} KB)' -f $destZip, ((Get-Item $destZip).Length / 1KB)
+    } else {
+        Write-Warning "DeployDir が見つかりません: $DeployDir"
+    }
 }

@@ -1023,7 +1023,7 @@ void App::ToggleTreeNode(int treeIdx) {
 void App::ExpandTreeToFolder(const std::wstring& dir) {
     if (dir.empty()) return;
     std::wstring clean = NormalizeDirPath(dir);
-    // パス階層をルートから順に分解: C:\, C:\w, C:\w\ViXR ...
+    // パス階層をルートから順に分解: C:\, C:\Photos, C:\Photos\Album ...
     std::vector<std::wstring> chain;
     std::wstring cur = clean;
     while (!cur.empty()) {

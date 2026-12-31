@@ -1,4 +1,4 @@
-﻿# ViXR をビルドして dist\ViXR.exe と最新版 ZIP (G:\マイドライブ\WindowsApp\ViXR.zip) を作る
+﻿# ViXR をビルドして dist\ViXR.exe と配布用 ZIP (dist\ViXR.zip) を作る
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1 -Configuration Debug
 param(
